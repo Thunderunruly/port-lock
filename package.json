@@ -1,0 +1,60 @@
+{
+  "name": "dsh-port-lock",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Pin one serial port (COM) and one network adapter per DeepSeek Harness session, so an agent drives the board you picked instead of probing every other COM port on the machine.",
+  "license": "MIT",
+  "author": "Thunderunruly",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Thunderunruly/port-lock.git"
+  },
+  "homepage": "https://github.com/Thunderunruly/port-lock#readme",
+  "bugs": {
+    "url": "https://github.com/Thunderunruly/port-lock/issues"
+  },
+  "keywords": [
+    "deepseek",
+    "harness",
+    "dsh",
+    "dsh-plugin",
+    "plugin",
+    "serial",
+    "com-port",
+    "uart",
+    "network-adapter",
+    "web-ui"
+  ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.5 <0.3.0-0"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "icon-180.png",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "engines": {
+      "dsh": ">=0.2.2-rc.5 <0.3.0-0"
+    },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true
+    }
+  }
+}

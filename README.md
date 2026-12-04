@@ -1,0 +1,131 @@
+# DSH Port Lock
+
+**English** | [简体中文](README.zh-CN.md)
+
+Pin **one serial port and one network adapter per Session** in DeepSeek Harness (DSH).
+
+With several identical USB-serial boards attached to one machine, an agent tends to
+"wander" to the other COM ports. With this plugin you click the plug button at the left
+of the composer, pick the COM port (and adapter) for the current session, and that
+session stays on it:
+
+- the system prompt states the pin and tells the model not to enumerate or probe other ports;
+- a tool guard refuses `bash` / `pwsh` / terminal commands that name a **different
+  COM port** or that scan for ports, and explains why to the model;
+- pins are per session, so several sessions can each drive a different board at once.
+
+## Where it lives
+
+A plug control sits in the composer tool row, next to `+`:
+
+- unpinned: it reads “Serial/network”; pinned: it shows the pinned COM port, with a dot when an adapter is pinned too;
+- clicking it opens a native-looking dialog with the serial-port list, the adapter list,
+  refresh and done. Selecting applies immediately.
+
+The same `+` menu's **commands** group also gets a `/port` command:
+
+```
+/port              show the current pin
+/port list         list ports and adapters
+/port COM5         pin a serial port
+/port 网口 以太网    pin an adapter (name or IPv4)
+/port COM5 以太网    pin both
+/port off          clear the pin
+```
+
+## What the agent sees
+
+A pinned session's system prompt gains a section like:
+
+```
+## 本会话固定的硬件接口（用户锁定）
+- 串口：COM9（USB-SERIAL CH340）
+- 网口：以太网（Intel(R) Ethernet Connection I219-V，IPv4 192.168.1.20）
+规则：
+1. 所有串口操作只用 COM9；不要枚举、扫描或试连其它 COM 口。
+2. 端口参数直接写 COM9（例如 `-p COM9`），不需要任何端口探测步骤。
+3. 命令里出现其它串口会被 harness 拒绝执行；不要试图绕过这个检查。
+```
+
+A refused call reports, for example:
+
+```
+本会话已锁定串口 COM9，这次调用里出现了 COM5。请只用 COM9；如果确实需要换口，
+让用户点输入框左侧的「串口/网口」按钮或执行 /port 修改锁定，不要自行换口。
+```
+
+## How enumeration works
+
+Only ports a program can actually open are listed (`.NET SerialPort.GetPortNames()`,
+i.e. the driver's `SERIALCOMM` registration), so unplugged devices leave no ghost entries.
+Friendly names and PnP instance ids come from the registry, which is what tells two
+identical adapters apart (they show different instance-id tails).
+
+- A pin records both the **port name** and the **device instance id**; if a device's COM
+  number changes after moving USB ports, the plugin resolves its current port by instance id.
+- If another device now answers on the pinned port, the dialog and prompt say so.
+
+Network adapters come from `Get-NetAdapter` + `Get-NetIPAddress`. The adapter pin is a
+declared constraint in the prompt — the tool guard only refuses other serial ports.
+
+## Scope and data
+
+- Per Session only; other sessions keep their own pins.
+- Subagents inherit the root session's pin; their own command calls are guarded,
+  while the instruction text passed to them is not.
+- The pin is plugin-owned data, never a Session event; clearing it restores normal enumeration.
+
+| Item | Location |
+| --- | --- |
+| Pins | `$DSH_HOME/storages/port-lock/bindings.json` |
+| Enumeration cache | memory, 5 s; the dialog's refresh forces a new read |
+
+No configuration fields, no network requests.
+
+## Install
+
+From npm:
+
+```sh
+dsh plugin --profile <profile> add dsh-port-lock
+```
+
+Or from this checkout (development):
+
+```sh
+dsh plugin --profile <profile> add file:/absolute/path/to/dsh-port-lock
+```
+
+Reload the DSH window once afterwards.
+
+## Limitations
+
+- Enumeration uses Windows PowerShell; on other platforms it falls back to
+  `/dev/ttyUSB*`, `/dev/ttyACM*` and the OS adapter list.
+- The guard only sees serial ports written in the command text. A program that scans COM
+  ports internally cannot be stopped.
+- The guard is active only while a serial port is pinned.
+- A local plugin, not an official DeepSeek product.
+
+## Development
+
+```powershell
+node --check index.js
+node --check client.js
+node --test test/host.check.mjs
+```
+
+## Layout
+
+```
+index.js            # host half: enumeration, store, routes, prompt section, tool guard, /port
+client.js           # client half: composer chip + picker dialog
+cordis.patch.yml    # bundle patch
+locale/             # plugin title/description (zh, en)
+icon.svg            # artwork
+test/host.check.mjs # offline checks
+```
+
+## License
+
+[MIT](LICENSE) © Thunderunruly
