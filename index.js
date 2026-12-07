@@ -31,6 +31,8 @@ const PRESENCE_FRESH_MS = 120_000
 const BODY_LIMIT = 64 * 1024
 const STORE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
 const STORE_MAX_SESSIONS = 400
+/** Upper bound of serial ports one session may pin. */
+const MAX_PORTS = 8
 const PROMPT_SECTION = 'port-lock:session'
 
 /**
@@ -174,20 +176,27 @@ function emptyStore() {
 /**
  * Validate one stored pin. Everything this plugin keeps on disk passes here,
  * so a hand-edited or older file degrades instead of breaking the prompt.
+ * Older records stored a single `port`; they load as a one-port set.
  * @param raw - one `sessions[sessionId]` value.
  * @returns the normalized pin, or `undefined` when it holds nothing usable.
  */
 export function normalizeBinding(raw) {
   if (raw === null || typeof raw !== 'object') return undefined
   const binding = {}
-  const port = canonicalPort(raw.port)
-  if (port !== '') {
-    binding.port = port
-    const label = textOf(raw.portLabel)
-    if (label !== '') binding.portLabel = label
-    const deviceId = textOf(raw.deviceId)
-    if (deviceId !== '') binding.deviceId = deviceId
+  const entries = []
+  const seen = new Set()
+  const push = (entry) => {
+    if (entry === undefined) return
+    const key = canonicalPort(entry.port)
+    if (key === '' || seen.has(key) || entries.length >= MAX_PORTS) return
+    seen.add(key)
+    entries.push(entry)
   }
+  for (const item of Array.isArray(raw.ports) ? raw.ports : []) push(normalizePortEntry(item))
+  if (entries.length === 0 && raw.port !== undefined) {
+    push(normalizePortEntry({ port: raw.port, label: raw.portLabel, deviceId: raw.deviceId }))
+  }
+  if (entries.length > 0) binding.ports = entries
   if (raw.adapter !== null && typeof raw.adapter === 'object') {
     const adapter = {
       name: textOf(raw.adapter.name),
@@ -197,9 +206,22 @@ export function normalizeBinding(raw) {
     }
     if (adapter.name !== '') binding.adapter = adapter
   }
-  if (binding.port === undefined && binding.adapter === undefined) return undefined
+  if (binding.ports === undefined && binding.adapter === undefined) return undefined
   binding.updatedAt = textOf(raw.updatedAt) || new Date().toISOString()
   return binding
+}
+
+/** Validate one port of a pin set. */
+function normalizePortEntry(raw) {
+  if (raw === null || typeof raw !== 'object') return undefined
+  const port = canonicalPort(raw.port)
+  if (port === '') return undefined
+  const entry = { port }
+  const label = textOf(raw.label ?? raw.portLabel)
+  if (label !== '') entry.label = label
+  const deviceId = textOf(raw.deviceId)
+  if (deviceId !== '') entry.deviceId = deviceId
+  return entry
 }
 
 export function normalizeStore(raw) {
@@ -564,33 +586,36 @@ export function apply(ctx) {
     return undefined
   }
 
-  /** Live view of one stored binding against the current enumeration. */
+  /** Live view of one stored pin set against the current enumeration. */
   function resolveBinding(binding) {
-    const ports = hardware.ports
     const fresh = cacheIsCurrent()
-    let port = binding.port ?? null
-    let label = binding.portLabel ?? ''
-    let deviceId = binding.deviceId ?? ''
-    let matchedDevice = false
-    if (deviceId !== '' && ports.length > 0) {
-      const match = ports.find((entry) => entry.deviceId === deviceId)
-      if (match !== undefined) {
-        port = match.port
-        label = match.label !== '' ? match.label : label
-        matchedDevice = true
+    const stored = Array.isArray(binding.ports) ? binding.ports : []
+    const ports = stored.map((entry) => {
+      let port = entry.port
+      let label = entry.label ?? ''
+      const deviceId = entry.deviceId ?? ''
+      let matchedDevice = false
+      if (deviceId !== '' && hardware.ports.length > 0) {
+        const match = hardware.ports.find((candidate) => candidate.deviceId === deviceId)
+        if (match !== undefined) {
+          port = match.port
+          label = match.label !== '' ? match.label : label
+          matchedDevice = true
+        }
       }
-    }
-    const live = port === null ? undefined : ports.find((entry) => canonicalPort(entry.port) === canonicalPort(port))
-    let present
-    // A successful scan that found nothing means "gone", not "unknown": this is
-    // the case where the pin still applies and the UI must say so.
-    if (port !== null && fresh && hardware.error === null) present = live !== undefined
-    // Another device now answers on the pinned port (swapped dongle or USB port):
-    // saying so beats silently flashing the wrong board.
-    let replaced
-    if (fresh && !matchedDevice && live !== undefined && deviceId !== '' && live.deviceId !== '') {
-      replaced = live.deviceId !== deviceId
-    }
+      const live = hardware.ports.find((candidate) => canonicalPort(candidate.port) === canonicalPort(port))
+      let present
+      // A successful scan that found nothing means "gone", not "unknown": this is
+      // the case where the pin still applies and the UI must say so.
+      if (fresh && hardware.error === null) present = live !== undefined
+      // Another device now answers on the pinned port (swapped dongle or USB port):
+      // saying so beats silently flashing the wrong board.
+      let replaced
+      if (fresh && !matchedDevice && live !== undefined && deviceId !== '' && live.deviceId !== '') {
+        replaced = live.deviceId !== deviceId
+      }
+      return { port, label, deviceId, present, replaced }
+    })
     let adapter = binding.adapter ?? null
     let adapterPresent
     if (adapter !== null && fresh && hardware.error === null) {
@@ -605,17 +630,20 @@ export function apply(ctx) {
       }
       adapterPresent = liveAdapter !== undefined
     }
-    return { port, label, deviceId, present, replaced, adapter, adapterPresent }
+    return { ports, adapter, adapterPresent }
   }
 
   function conflictsFor(sessionId) {
     const counts = new Map()
     for (const [otherId, binding] of Object.entries(database.sessions)) {
-      if (otherId === sessionId || binding.port === undefined) continue
-      const key = canonicalPort(binding.port)
-      const row = counts.get(key) ?? { port: binding.port, sessions: 0 }
-      row.sessions += 1
-      counts.set(key, row)
+      if (otherId === sessionId) continue
+      for (const entry of Array.isArray(binding.ports) ? binding.ports : []) {
+        const key = canonicalPort(entry.port)
+        if (key === '') continue
+        const row = counts.get(key) ?? { port: entry.port, sessions: 0 }
+        row.sessions += 1
+        counts.set(key, row)
+      }
     }
     return [...counts.values()]
   }
@@ -647,12 +675,12 @@ export function apply(ctx) {
     const resolved = resolveBinding(binding)
     const lines = ['## 本会话固定的硬件接口（用户锁定）']
     lines.push('用户已经把本会话固定到下面的接口。这是硬约束，不是建议：这些是当前会话唯一可用的串口与网口。')
-    if (resolved.port !== null) {
+    for (const entry of resolved.ports) {
       const detail = []
-      if (resolved.label !== '') detail.push(resolved.label)
-      if (resolved.present === false) detail.push('当前未检测到，可能已拔出')
-      if (resolved.replaced === true) detail.push('现在接的设备与锁定时不是同一台')
-      lines.push(`- 串口：${resolved.port}${detail.length > 0 ? `（${detail.join('；')}）` : ''}`)
+      if (entry.label !== '') detail.push(entry.label)
+      if (entry.present === false) detail.push('当前未检测到，可能已拔出')
+      if (entry.replaced === true) detail.push('现在接的设备与锁定时不是同一台')
+      lines.push(`- 串口：${entry.port}${detail.length > 0 ? `（${detail.join('；')}）` : ''}`)
     }
     if (resolved.adapter !== null) {
       const detail = [resolved.adapter.description, resolved.adapter.ipv4 !== '' ? `IPv4 ${resolved.adapter.ipv4}` : '']
@@ -662,14 +690,24 @@ export function apply(ctx) {
     }
     lines.push('规则：')
     let rule = 1
-    if (resolved.port !== null) {
-      lines.push(`${rule++}. 所有串口操作只用 ${resolved.port}；不要枚举、扫描或试连其它 COM 口。`)
-      lines.push(`${rule++}. 端口参数直接写 ${resolved.port}（例如 \`-p ${resolved.port}\`），不需要任何端口探测步骤。`)
+    const portNames = resolved.ports.map((entry) => entry.port)
+    if (portNames.length === 1) {
+      const only = portNames[0]
+      lines.push(`${rule++}. 所有串口操作只用 ${only}；不要枚举、扫描或试连其它 COM 口。`)
+      lines.push(`${rule++}. 端口参数直接写 ${only}（例如 \`-p ${only}\`），不需要任何端口探测步骤。`)
       lines.push(`${rule++}. 命令里出现其它串口会被 harness 拒绝执行；不要试图绕过这个检查。`)
       lines.push(`${rule++}. 设备没反应时向用户报告，不要自行换口；用户可以点输入框左侧的「串口/网口」按钮或执行 /port 修改锁定。`)
-      if (resolved.replaced === true) {
-        lines.push(`${rule++}. 注意：${resolved.port} 现在对应的设备与锁定时不同。执行烧录/写入前先向用户确认，不要直接写。`)
-      }
+    } else if (portNames.length > 1) {
+      const joined = portNames.join('、')
+      lines.push(`${rule++}. 本会话可以用且只能用这 ${portNames.length} 个串口：${joined}。不要枚举、扫描或试连其它 COM 口。`)
+      lines.push(`${rule++}. 按用户说明的收发分工使用对应的端口；用户没说时，先问清楚哪个口负责什么，不要猜。`)
+      lines.push(`${rule++}. 端口参数直接写具体口名（例如 \`-p ${portNames[0]}\`），不需要任何端口探测步骤。`)
+      lines.push(`${rule++}. 命令里出现这 ${portNames.length} 个之外的串口会被 harness 拒绝执行；不要试图绕过这个检查。`)
+      lines.push(`${rule++}. 设备没反应时向用户报告，不要自行换口；用户可以点输入框左侧的「串口/网口」按钮或执行 /port 修改锁定。`)
+    }
+    const replaced = resolved.ports.filter((entry) => entry.replaced === true).map((entry) => entry.port)
+    if (replaced.length > 0) {
+      lines.push(`${rule++}. 注意：${replaced.join('、')} 现在对应的设备与锁定时不同。执行烧录/写入前先向用户确认，不要直接写。`)
     }
     if (resolved.adapter !== null) {
       lines.push(`${rule++}. 网络流量只走 ${resolved.adapter.name}${resolved.adapter.ipv4 !== '' ? `（${resolved.adapter.ipv4}）` : ''}；不要绑定或路由到其它网卡。`)
@@ -698,15 +736,17 @@ export function apply(ctx) {
   function describeBinding(sessionId) {
     const binding = database.sessions[sessionId]
     if (binding === undefined) {
-      return '本会话还没有锁定接口：智能体会自行枚举串口。\n用 /port COM5 锁定串口，用 /port 网口 以太网 锁定网口，或点输入框左侧的「串口/网口」按钮。'
+      return '本会话还没有锁定接口：智能体会自行枚举串口。\n用 /port COM5 COM6 锁定串口（可以多个），用 /port 网口 以太网 锁定网口，或点输入框左侧的「串口/网口」按钮。'
     }
     const resolved = resolveBinding(binding)
     const lines = ['本会话已锁定：']
-    if (resolved.port !== null) {
-      const notes = []
-      if (resolved.present === false) notes.push('当前未检测到')
-      if (resolved.replaced === true) notes.push('设备已更换')
-      lines.push(`- 串口 ${resolved.port}${resolved.label !== '' ? `（${resolved.label}）` : ''}${notes.length > 0 ? ` —— ${notes.join('；')}` : ''}`)
+    if (resolved.ports.length > 0) {
+      for (const entry of resolved.ports) {
+        const notes = []
+        if (entry.present === false) notes.push('当前未检测到')
+        if (entry.replaced === true) notes.push('设备已更换')
+        lines.push(`- 串口 ${entry.port}${entry.label !== '' ? `（${entry.label}）` : ''}${notes.length > 0 ? ` —— ${notes.join('；')}` : ''}`)
+      }
     } else {
       lines.push('- 串口：未锁定')
     }
@@ -715,7 +755,7 @@ export function apply(ctx) {
     } else {
       lines.push('- 网口：未锁定')
     }
-    lines.push('/port list 查看可用接口，/port off 解除锁定。')
+    lines.push('/port list 查看可用接口，/port add COM6 追加串口，/port rm COM6 移除串口，/port off 解除锁定。')
     return lines.join('\n')
   }
 
@@ -736,21 +776,20 @@ export function apply(ctx) {
       ?? hardware.adapters.find((entry) => entry.name.toLowerCase().includes(needle))
   }
 
-  async function setPortFor(sessionId, port, deviceId) {
+  /**
+   * Replace the session's whole port set. `entries` is already resolved against
+   * the live enumeration, so the store keeps names and device ids only.
+   */
+  async function setPortsFor(sessionId, entries) {
     await load()
     const current = database.sessions[sessionId]
     const next = current === undefined ? {} : { ...current }
-    if (port === null) {
-      delete next.port
-      delete next.portLabel
-      delete next.deviceId
-    } else {
-      next.port = canonicalPort(port)
-      const found = hardware.ports.find((entry) => canonicalPort(entry.port) === next.port)
-      next.portLabel = found?.label ?? ''
-      next.deviceId = textOf(deviceId) || found?.deviceId || ''
-    }
-    if (next.port === undefined && next.adapter === undefined) {
+    delete next.port
+    delete next.portLabel
+    delete next.deviceId
+    if (entries.length === 0) delete next.ports
+    else next.ports = entries
+    if (next.ports === undefined && next.adapter === undefined) {
       await setBinding(sessionId, undefined)
       return
     }
@@ -774,7 +813,7 @@ export function apply(ctx) {
         mac: found.mac,
       }
     }
-    if (next.port === undefined && next.adapter === undefined) {
+    if (next.ports === undefined && next.adapter === undefined) {
       await setBinding(sessionId, undefined)
       return
     }
@@ -795,17 +834,41 @@ export function apply(ctx) {
       case 'refresh':
         return buildSnapshot(sessionId, true)
       case 'set': {
-        if (Object.hasOwn(payload, 'port')) {
-          const rawPort = payload.port
-          if (rawPort === null) await setPortFor(sessionId, null)
-          else {
-            const query = textOf(rawPort)
+        await load()
+        if (Object.hasOwn(payload, 'ports') || Object.hasOwn(payload, 'port')) {
+          const raw = Object.hasOwn(payload, 'ports')
+            ? payload.ports
+            : (payload.port === null || payload.port === undefined ? [] : [payload.port])
+          const list = raw === null ? [] : (Array.isArray(raw) ? raw : [raw])
+          // A port that is pinned but currently unplugged is not enumerable; keep
+          // its stored entry so editing the rest of the set does not drop it.
+          const stored = new Map(
+            (database.sessions[sessionId]?.ports ?? []).map((entry) => [canonicalPort(entry.port), entry]),
+          )
+          const entries = []
+          const seen = new Set()
+          for (const item of list) {
+            const query = textOf(item)
+            if (query === '') continue
             const found = findPort(query)
-            if (found === undefined) {
-              throw new ApiError('port/not-found', `没有找到串口「${query}」；刷新后再试`)
+            const key = canonicalPort(found?.port ?? query)
+            if (key === '') continue
+            if (seen.has(key)) continue
+            if (entries.length >= MAX_PORTS) {
+              throw new ApiError('bad-request', `一个会话最多锁定 ${MAX_PORTS} 个串口`)
             }
-            await setPortFor(sessionId, found.port, textOf(payload.deviceId) || found.deviceId)
+            if (found !== undefined) {
+              entries.push({ port: found.port, label: found.label, deviceId: found.deviceId })
+            } else {
+              const kept = stored.get(key)
+              if (kept === undefined) {
+                throw new ApiError('port/not-found', `没有找到串口「${query}」；刷新后再试`)
+              }
+              entries.push({ ...kept })
+            }
+            seen.add(key)
           }
+          await setPortsFor(sessionId, entries)
         }
         if (Object.hasOwn(payload, 'adapter')) {
           await setAdapterFor(sessionId, payload.adapter === null ? null : textOf(payload.adapter))
@@ -909,18 +972,20 @@ export function apply(ctx) {
       const toolName = String(exec?.name ?? '')
       if (!GUARDED_TOOLS.includes(toolName)) return undefined
       const binding = bindingForAgent(agent)
-      if (binding === undefined || binding.port === undefined) return undefined
+      if (binding === undefined || binding.ports === undefined) return undefined
       const text = typeof exec.arguments === 'string' ? exec.arguments : JSON.stringify(exec.arguments ?? null)
       if (typeof text !== 'string' || text === '') return undefined
       const resolved = resolveBinding(binding)
-      const locked = resolved.port ?? binding.port
-      if (locked === null || locked === '') return undefined
+      const locked = resolved.ports.map((entry) => entry.port).filter((entry) => entry !== '')
+      if (locked.length === 0) return undefined
+      const lockedText = locked.join('、')
       if (looksLikePortScan(text)) {
-        return denial(`本会话已锁定串口 ${locked}，不需要枚举或探测串口。请直接用 ${locked} 作为端口参数（例如 -p ${locked}），不要再扫描其它串口。`)
+        return denial(`本会话已锁定串口 ${lockedText}，不需要枚举或探测串口。请直接使用已锁定的串口作为端口参数（例如 -p ${locked[0]}），不要再扫描其它串口。`)
       }
-      const wrong = mentionedPorts(text).filter((entry) => canonicalPort(entry) !== canonicalPort(locked))
+      const allowed = new Set(locked.map((entry) => canonicalPort(entry)))
+      const wrong = mentionedPorts(text).filter((entry) => !allowed.has(canonicalPort(entry)))
       if (wrong.length === 0) return undefined
-      return denial(`本会话已锁定串口 ${locked}，这次调用里出现了 ${wrong.join('、')}。请只用 ${locked}；如果确实需要换口，让用户点输入框左侧的「串口/网口」按钮或执行 /port 修改锁定，不要自行换口。`)
+      return denial(`本会话已锁定串口 ${lockedText}，这次调用里出现了 ${wrong.join('、')}。请只用 ${lockedText}；如果确实需要换口或加口，让用户点输入框左侧的「串口/网口」按钮或执行 /port 修改锁定，不要自行换口。`)
     }
 
     function denial(reason) {
@@ -934,11 +999,12 @@ export function apply(ctx) {
   ctx.inject(['commands'], (scope) => {
     scope.effect(() => scope.commands.register({
       name: 'port',
-      description: '锁定/查看本会话使用的串口与网口（COM / 网卡）',
-      input: { hint: 'COM5 | 网口 以太网 | list | off' },
+      description: '锁定/查看本会话使用的串口与网口（可锁定多个串口）',
+      input: { hint: 'COM5 COM6 | add COM7 | rm COM6 | 网口 以太网 | list | off' },
       handler: async ({ agent, rawInput }) => {
         const sessionId = typeof agent?.id === 'string' ? agent.id : ''
         if (sessionId === '') return { kind: 'error', text: '当前会话不可用' }
+        await load()
         const args = String(rawInput ?? '').trim().split(/\s+/).filter((token) => token !== '')
         if (args.length === 0) return { kind: 'success', text: describeBinding(sessionId) }
         const head = args[0].toLowerCase()
@@ -951,23 +1017,84 @@ export function apply(ctx) {
           return { kind: 'success', text: `串口：\n${describePorts()}\n\n网口：\n${describeAdapters()}` }
         }
         await refreshHardware(false)
+        const currentPorts = () => {
+          const binding = database.sessions[sessionId]
+          return Array.isArray(binding?.ports) ? binding.ports.map((entry) => ({ ...entry })) : []
+        }
+        const resolveTokens = (tokens) => {
+          const resolved = []
+          const missing = []
+          for (const token of tokens) {
+            const found = findPort(token)
+            if (found === undefined) missing.push(token)
+            else resolved.push({ port: found.port, label: found.label, deviceId: found.deviceId })
+          }
+          return { resolved, missing }
+        }
         try {
           if (['net', 'nic', '网口', '网络'].includes(head)) {
             const query = args.slice(1).join(' ')
             if (query === '') return { kind: 'error', text: '请给出网口名称或 IPv4，例如 /port 网口 以太网' }
+            if (['off', 'none', 'clear', '解除', '取消'].includes(query.toLowerCase())) {
+              await setAdapterFor(sessionId, null)
+              return { kind: 'success', text: describeBinding(sessionId) }
+            }
             await setAdapterFor(sessionId, query)
             return { kind: 'success', text: describeBinding(sessionId) }
           }
-          const port = findPort(args[0])
-          if (port === undefined) {
-            return {
-              kind: 'error',
-              text: `没有找到串口「${args[0]}」。可用串口：\n${describePorts()}`,
+          if (['add', '添加'].includes(head)) {
+            const tokens = args.slice(1)
+            if (tokens.length === 0) return { kind: 'error', text: '请给出要追加的串口，例如 /port add COM7' }
+            const { resolved, missing } = resolveTokens(tokens)
+            if (missing.length > 0) {
+              return { kind: 'error', text: `没有找到串口：${missing.join('、')}。\n可用串口：\n${describePorts()}` }
+            }
+            const entries = currentPorts()
+            const seen = new Set(entries.map((entry) => canonicalPort(entry.port)))
+            for (const entry of resolved) {
+              const key = canonicalPort(entry.port)
+              if (seen.has(key)) continue
+              if (entries.length >= MAX_PORTS) {
+                return { kind: 'error', text: `一个会话最多锁定 ${MAX_PORTS} 个串口` }
+              }
+              seen.add(key)
+              entries.push(entry)
+            }
+            await setPortsFor(sessionId, entries)
+            return { kind: 'success', text: describeBinding(sessionId) }
+          }
+          if (['rm', 'remove', 'delete', '删除', '移除'].includes(head)) {
+            const tokens = args.slice(1)
+            if (tokens.length === 0) return { kind: 'error', text: '请给出要移除的串口，例如 /port rm COM6' }
+            const { resolved, missing } = resolveTokens(tokens)
+            if (missing.length > 0) {
+              return { kind: 'error', text: `没有找到串口：${missing.join('、')}。\n可用串口：\n${describePorts()}` }
+            }
+            const drop = new Set(resolved.map((entry) => canonicalPort(entry.port)))
+            const entries = currentPorts().filter((entry) => !drop.has(canonicalPort(entry.port)))
+            await setPortsFor(sessionId, entries)
+            return { kind: 'success', text: describeBinding(sessionId) }
+          }
+          // Bare tokens replace the whole port set: `/port COM5 COM6`.
+          const { resolved, missing } = resolveTokens(args)
+          if (resolved.length === 0) {
+            return { kind: 'error', text: `没有找到串口：${missing.join('、')}。\n可用串口：\n${describePorts()}` }
+          }
+          if (missing.length > 0) {
+            return { kind: 'error', text: `没有找到串口：${missing.join('、')}。\n可用串口：\n${describePorts()}` }
+          }
+          const entries = []
+          const seen = new Set()
+          for (const entry of resolved) {
+            const key = canonicalPort(entry.port)
+            if (seen.has(key)) continue
+            seen.add(key)
+            entries.push(entry)
+            if (entries.length > MAX_PORTS) {
+              return { kind: 'error', text: `一个会话最多锁定 ${MAX_PORTS} 个串口` }
             }
           }
-          await setPortFor(sessionId, port.port, port.deviceId)
-          const rest = args.slice(1).join(' ')
-          if (rest !== '') await setAdapterFor(sessionId, rest)
+          await setPortsFor(sessionId, entries)
           return { kind: 'success', text: describeBinding(sessionId) }
         } catch (error) {
           return { kind: 'error', text: String(error?.message ?? error) }

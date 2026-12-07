@@ -148,20 +148,30 @@ test('the Windows enumerator enriches a live port from the registry', { skip: pr
 })
 
 test('normalizeBinding keeps a usable pin and rejects an empty one', () => {
-  const pin = normalizeBinding({
+  const legacy = normalizeBinding({
     port: 'com09',
     portLabel: 'USB-SERIAL CH340 (COM9)',
     deviceId: 'VID_1A86&PID_7523/5&1e409185&0&2',
     adapter: { name: '以太网', description: 'Intel(R) I219-V', ipv4: '192.168.1.20', mac: 'AA-BB' },
     updatedAt: '2026-12-03T02:00:00.000Z',
   })
-  assert.equal(pin.port, 'COM9')
-  assert.equal(pin.adapter.name, '以太网')
+  assert.deepEqual(legacy.ports, [{ port: 'COM9', label: 'USB-SERIAL CH340 (COM9)', deviceId: 'VID_1A86&PID_7523/5&1e409185&0&2' }])
+  assert.equal(legacy.adapter.name, '以太网')
+
+  const multi = normalizeBinding({
+    ports: [{ port: 'COM5' }, { port: 'com06', label: 'CH340' }, { port: 'COM05' }, { port: '' }],
+    updatedAt: '2026-12-03T02:00:00.000Z',
+  })
+  assert.deepEqual(multi.ports.map((entry) => entry.port), ['COM5', 'COM6'])
+  assert.equal(multi.ports[1].label, 'CH340')
+
   assert.equal(normalizeBinding({ port: '' }), undefined)
+  assert.equal(normalizeBinding({ ports: [] }), undefined)
   assert.equal(normalizeBinding(null), undefined)
 })
 
-test('normalizeStore drops expired and unusable records', () => {  const now = Date.now()
+test('normalizeStore drops expired and unusable records', () => {
+  const now = Date.now()
   const recent = new Date(now - 1000).toISOString()
   const old = new Date(now - 40 * 24 * 60 * 60 * 1000).toISOString()
   const store = normalizeStore({
@@ -271,9 +281,14 @@ test('apply() pins one Session: prompt section, guard, /port and the API', async
       version: 1,
       sessions: {
         [sessionId]: {
-          port: 'COM5',
-          portLabel: 'USB-SERIAL CH340',
-          deviceId: 'VID_1A86&PID_7523/5&1e409185&0&2',
+          ports: [
+            { port: 'COM5', label: 'USB-SERIAL CH340', deviceId: 'VID_1A86&PID_7523/5&1e409185&0&2' },
+            { port: 'COM6', label: 'USB-SERIAL CH340' },
+          ],
+          updatedAt: new Date().toISOString(),
+        },
+        'session-legacy': {
+          port: 'COM3',
           updatedAt: new Date().toISOString(),
         },
         'session-other': {
@@ -293,7 +308,11 @@ test('apply() pins one Session: prompt section, guard, /port and the API', async
     assert.equal(section.name, 'port-lock:session')
     const pinned = section.text({ agent: { id: sessionId } })
     assert.match(pinned, /COM5/)
-    assert.match(pinned, /不要枚举/)
+    assert.match(pinned, /COM6/)
+    assert.match(pinned, /只能用这 2 个串口/)
+    assert.doesNotMatch(pinned, /COM7/)
+    // A record written before multi-port support still pins its single port.
+    assert.match(section.text({ agent: { id: 'session-legacy' } }), /COM3/)
     assert.equal(section.text({ agent: { id: 'session-unpinned' } }), '')
 
     assert.equal(captured.guards.length, 1)
@@ -301,6 +320,7 @@ test('apply() pins one Session: prompt section, guard, /port and the API', async
     const denied = guard({ name: 'bash', agent: { id: sessionId }, arguments: { command: 'esptool -p COM9' } })
     assert.ok(denied && /COM9/.test(denied.reason), 'another serial port is refused')
     assert.equal(guard({ name: 'bash', agent: { id: sessionId }, arguments: { command: 'esptool -p COM5 write_flash' } }), undefined)
+    assert.equal(guard({ name: 'bash', agent: { id: sessionId }, arguments: { command: 'cat COM6 < /dev/null' } }), undefined)
     assert.ok(guard({ name: 'pwsh', agent: { id: sessionId }, arguments: { command: 'Get-PnpDevice -Class Ports' } }))
     assert.equal(guard({ name: 'read', agent: { id: sessionId }, arguments: { file_path: 'notes/COM9.md' } }), undefined)
     assert.equal(guard({ name: 'bash', agent: { id: 'session-unpinned' }, arguments: { command: 'COM9' } }), undefined)
@@ -310,13 +330,16 @@ test('apply() pins one Session: prompt section, guard, /port and the API', async
     assert.equal(command.name, 'port')
     const status = await command.handler({ agent: { id: sessionId }, rawInput: '' })
     assert.match(status.text, /COM5/)
+    assert.match(status.text, /COM6/)
+    const off = await command.handler({ agent: { id: 'session-legacy' }, rawInput: 'off' })
+    assert.match(off.text, /已解除/)
 
     const route = captured.routes[0]
     assert.equal(route.path, '/api/port-lock')
     const snapshot = await callRoute(route.handler, '/api/port-lock/snapshot', { sessionId })
     assert.equal(snapshot.status, 200)
     assert.equal(snapshot.body.ok, true)
-    assert.equal(snapshot.body.value.binding.port, 'COM5')
+    assert.deepEqual(snapshot.body.value.binding.ports.map((entry) => entry.port), ['COM5', 'COM6'])
     assert.ok(Array.isArray(snapshot.body.value.ports))
     assert.deepEqual(snapshot.body.value.conflicts, [{ port: 'COM7', sessions: 1 }])
 

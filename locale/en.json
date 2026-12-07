@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Port lock",
-    "description": "Pin one serial port (COM) and one network adapter to the current session. Open the plug button at the left of the composer, pick the interfaces, and the agent may use only those; tool calls that name another COM port are refused. Each session keeps its own pin, so one machine can drive several identical serial boards at once. The /port command views or changes the pin too."
+    "description": "Pin one or more serial ports (COM) and one network adapter to the current session. Open the plug button at the left of the composer, pick the interfaces (for example a send port and a receive port), and the agent may use only those; tool calls that name another COM port are refused. Each session keeps its own pin, so one machine can drive several identical serial boards at once. The /port command views or changes the pin too."
   }
 }

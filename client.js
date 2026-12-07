@@ -37,12 +37,12 @@ window.__ModuleLoader__.load({
         'chip.serialPart': '串口 {port}',
         'chip.networkPart': '网口 {name}',
         'dialog.title': '串口与网口',
-        'dialog.subtitle': '只影响当前会话。选完立即生效：串口由工具守卫强制约束，网口写进系统提示。',
+        'dialog.subtitle': '只影响当前会话。选完立即生效：串口可多选（例如发送口和接收口），锁定的串口之外会被工具守卫拒绝；网口写进系统提示。',
         'dialog.close': '关闭',
         'dialog.done': '完成',
         'dialog.refresh': '刷新',
         'dialog.refreshing': '刷新中…',
-        'dialog.hint': '锁定串口后，命令里出现其它 COM 口会被拒绝执行。',
+        'dialog.hint': '锁定串口后，命令里出现锁定之外的 COM 口会被拒绝执行。',
         'section.serial': '串口',
         'section.network': '网口',
         'section.serialDesc': '当前：{value}',
@@ -74,12 +74,12 @@ window.__ModuleLoader__.load({
         'chip.serialPart': 'serial {port}',
         'chip.networkPart': 'network {name}',
         'dialog.title': 'Serial port and network',
-        'dialog.subtitle': 'Applies to this session. Changes apply immediately: serial ports are enforced by a tool guard, the adapter is written into the prompt.',
+        'dialog.subtitle': 'Applies to this session. Changes apply immediately: pick one or more serial ports (send + receive, for example); commands naming any other COM port are refused. The adapter is written into the prompt.',
         'dialog.close': 'Close',
         'dialog.done': 'Done',
         'dialog.refresh': 'Refresh',
         'dialog.refreshing': 'Refreshing…',
-        'dialog.hint': 'While a serial port is pinned, commands naming another COM port are refused.',
+        'dialog.hint': 'While serial ports are pinned, commands naming any other COM port are refused.',
         'section.serial': 'Serial port',
         'section.network': 'Network adapter',
         'section.serialDesc': 'Current: {value}',
@@ -327,44 +327,58 @@ window.__ModuleLoader__.load({
       return h('span', { className: `pl-tag ${kind}` }, children)
     }
 
-    function PortRows({ t, snapshot, busy, enumerateFailed, onSelect }) {
+    function PortRows({ t, snapshot, busy, enumerateFailed, onChange }) {
       const ports = Array.isArray(snapshot?.ports) ? snapshot.ports : []
-      const bindingPort = snapshot?.binding?.port ?? null
-      const resolved = snapshot?.resolved ?? null
-      const locked = bindingPort !== null
-      const selectedPort = locked ? (resolved?.port ?? bindingPort) : null
+      const bindingPorts = Array.isArray(snapshot?.binding?.ports) ? snapshot.binding.ports : []
+      const resolvedPorts = Array.isArray(snapshot?.resolved?.ports) ? snapshot.resolved.ports : []
       const [confirming, setConfirming] = React.useState(null)
       const conflicts = new Map(
         (Array.isArray(snapshot?.conflicts) ? snapshot.conflicts : []).map((row) => [row.port, row.sessions]),
       )
-      const current = locked
-        ? [selectedPort, resolved?.label].filter((value) => typeof value === 'string' && value !== '').join(' · ')
-        : t('common.none')
+      const keyOf = (value) => String(value ?? '').trim().toUpperCase()
+      // resolveBinding() keeps the stored order, so the live view of each stored
+      // port sits at the same index.
+      const pinned = bindingPorts.map((stored, index) => ({ stored, resolved: resolvedPorts[index] ?? {} }))
+      const pinnedKeys = new Set(pinned.map(({ stored, resolved }) => keyOf(resolved.port ?? stored.port)))
+      const resolvedByKey = new Map(pinned.map(({ stored, resolved }) => [keyOf(resolved.port ?? stored.port), resolved]))
+      const current = pinned.length === 0
+        ? t('common.none')
+        : pinned.map(({ stored, resolved }) => resolved.port ?? stored.port).join('、')
+      const storedNames = () => pinned.map(({ stored, resolved }) => resolved.port ?? stored.port)
+
+      const toggle = (port) => {
+        const key = keyOf(port)
+        const names = storedNames()
+        if (pinnedKeys.has(key)) onChange(names.filter((name) => keyOf(name) !== key))
+        else onChange([...names, port])
+      }
 
       // A pinned port that is no longer detected still gets a row: the pin is
       // active (and enforced) while the board is unplugged, and the user must be
-      // able to see it and clear it.
+      // able to see it and remove it.
       const listed = ports.slice()
-      if (locked && selectedPort !== null && !listed.some((entry) => entry.port === selectedPort)) {
-        listed.unshift({
-          port: selectedPort,
-          label: resolved?.label ?? '',
-          deviceId: resolved?.deviceId ?? '',
-          missing: true,
-        })
+      for (const { stored, resolved } of pinned) {
+        const port = resolved.port ?? stored.port
+        if (!listed.some((entry) => keyOf(entry.port) === keyOf(port))) {
+          listed.push({
+            port,
+            label: resolved.label ?? stored.label ?? '',
+            deviceId: resolved.deviceId ?? stored.deviceId ?? '',
+            missing: true,
+          })
+        }
       }
 
       const rows = []
       rows.push(h('button', {
         key: 'none',
         type: 'button',
-        className: locked ? 'pl-row' : 'pl-row is-selected',
-        role: 'radio',
-        'aria-checked': !locked,
+        className: pinned.length === 0 ? 'pl-row is-selected' : 'pl-row',
+        'aria-pressed': pinned.length === 0,
         disabled: busy,
         onClick: () => {
           setConfirming(null)
-          onSelect(null)
+          onChange([])
         },
       }, [
         h('span', { className: 'pl-row-main', key: 'm' }, [
@@ -373,10 +387,11 @@ window.__ModuleLoader__.load({
           ]),
           h('span', { className: 'pl-row-meta', key: 'd' }, t('row.noneSerial')),
         ]),
-        locked ? null : h(CheckIcon, { key: 'c' }),
+        pinned.length === 0 ? h(CheckIcon, { key: 'c' }) : null,
       ]))
       for (const entry of listed) {
-        const selected = locked && selectedPort !== null && entry.port === selectedPort
+        const selected = pinnedKeys.has(keyOf(entry.port))
+        const info = resolvedByKey.get(keyOf(entry.port))
         const conflict = !selected && conflicts.has(entry.port)
         const meta = [entry.label, deviceTail(entry.deviceId) !== '' ? t('row.device', { id: deviceTail(entry.deviceId) }) : '']
           .filter((value) => value !== '')
@@ -385,28 +400,28 @@ window.__ModuleLoader__.load({
         if (conflict) {
           tags.push(h(Tag, { kind: 'warn', key: 'w' }, confirming === entry.port ? t('row.confirmInUse') : t('row.inUse')))
         }
-        if (selected && (entry.missing === true || resolved?.present === false)) {
+        if (selected && (entry.missing === true || info?.present === false)) {
           tags.push(h(Tag, { kind: 'error', key: 'm' }, t('row.missing')))
         }
-        if (selected && resolved?.replaced === true) {
+        if (selected && info?.replaced === true) {
           tags.push(h(Tag, { kind: 'error', key: 'r' }, t('row.replaced')))
         }
         rows.push(h('button', {
           key: entry.port,
           type: 'button',
           className: selected ? 'pl-row is-selected' : 'pl-row',
-          role: 'radio',
-          'aria-checked': selected,
+          'aria-pressed': selected,
           disabled: busy,
           onClick: () => {
             // Two sessions on one board is the failure this plugin exists to
-            // prevent, so a port another session holds asks for a second click.
-            if (conflict && confirming !== entry.port) {
+            // prevent, so adding a port another session holds asks for a second
+            // click.
+            if (!selected && conflict && confirming !== entry.port) {
               setConfirming(entry.port)
               return
             }
             setConfirming(null)
-            onSelect(entry.port)
+            toggle(entry.port)
           },
         }, [
           h('span', { className: 'pl-row-main', key: 'm' }, [
@@ -426,7 +441,7 @@ window.__ModuleLoader__.load({
         ports.length === 0 && enumerateFailed !== true
           ? h('p', { className: 'pl-section-desc', key: 'e' }, t('section.serialEmpty'))
           : null,
-        h('div', { key: 'r', role: 'radiogroup', 'aria-label': t('section.serial') }, rows),
+        h('div', { key: 'r', role: 'group', 'aria-label': t('section.serial') }, rows),
       ])
     }
 
@@ -510,7 +525,7 @@ window.__ModuleLoader__.load({
     }
 
     function Dialog(props) {
-      const { t, state, busy, onClose, onRefresh, onSelectPort, onSelectAdapter } = props
+      const { t, state, busy, onClose, onRefresh, onChangePorts, onSelectAdapter } = props
       const snapshot = state.snapshot
       const refreshing = state.phase === 'refreshing' || state.phase === 'loading'
       const dialogRef = React.useRef(null)
@@ -569,7 +584,7 @@ window.__ModuleLoader__.load({
           snapshot,
           busy,
           enumerateFailed,
-          onSelect: (port) => onSelectPort(port),
+          onChange: (ports) => onChangePorts(ports),
         }))
         body.push(h(AdapterRows, {
           key: 'adapters',
@@ -664,17 +679,21 @@ window.__ModuleLoader__.load({
       const snapshot = state.snapshot
       const binding = snapshot?.binding ?? null
       const resolved = snapshot?.resolved ?? null
-      const port = binding?.port !== undefined && binding?.port !== null ? (resolved?.port ?? binding.port) : null
+      const bindingPorts = Array.isArray(binding?.ports) ? binding.ports : []
+      const resolvedPorts = Array.isArray(resolved?.ports) ? resolved.ports : []
+      // resolveBinding() returns the stored order, so index i is the live view of
+      // stored port i (its COM name can change when a dongle moves USB ports).
+      const portNames = bindingPorts.map((entry, index) => resolvedPorts[index]?.port ?? entry.port)
       const adapterName = binding?.adapter?.name ?? null
-      const locked = binding !== null
-      const missing = locked && resolved?.present === false
+      const locked = portNames.length > 0 || adapterName !== null
+      const missing = resolvedPorts.some((entry) => entry.present === false)
       // Always name the control: an icon alone is not discoverable next to the
       // host's plus button and a neighbour plugin's meme button.
-      const chipLabel = !locked
-        ? t('chip.lock')
-        : port !== null ? port : (adapterName !== null ? adapterName : t('chip.lock'))
+      const chipLabel = portNames.length === 0
+        ? (adapterName !== null ? adapterName : t('chip.lock'))
+        : portNames.length === 1 ? portNames[0] : `${portNames[0]} +${portNames.length - 1}`
       const lockedParts = []
-      if (port !== null) lockedParts.push(t('chip.serialPart', { port }))
+      if (portNames.length > 0) lockedParts.push(t('chip.serialPart', { port: portNames.join('、') }))
       if (adapterName !== null) lockedParts.push(t('chip.networkPart', { name: adapterName }))
       const chipTitle = locked
         ? t('chip.tipLocked', { ports: lockedParts.join(t('common.joiner')) })
@@ -723,8 +742,8 @@ window.__ModuleLoader__.load({
             busy,
             onClose: closeDialog,
             onRefresh: () => void load(true),
-            onSelectPort: (selected) => void mutate('set', { port: selected }),
             onSelectAdapter: (selected) => void mutate('set', { adapter: selected }),
+            onChangePorts: (ports) => void mutate('set', { ports }),
           })
           : null,
       ])

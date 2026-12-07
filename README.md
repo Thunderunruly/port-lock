@@ -2,35 +2,38 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-Pin **one serial port and one network adapter per Session** in DeepSeek Harness (DSH).
+Pin **one or more serial ports and one network adapter per Session** in DeepSeek Harness (DSH).
 
 With several identical USB-serial boards attached to one machine, an agent tends to
 "wander" to the other COM ports. With this plugin you click the plug button at the left
-of the composer, pick the COM port (and adapter) for the current session, and that
-session stays on it:
+of the composer, tick the COM ports (and adapter) the current session may use — for
+example a send port and a receive port for a side-by-side test:
 
-- the system prompt states the pin and tells the model not to enumerate or probe other ports;
-- a tool guard refuses `bash` / `pwsh` / terminal commands that name a **different
-  COM port** or that scan for ports, and explains why to the model;
-- pins are per session, so several sessions can each drive a different board at once.
+- the system prompt states the pin set and tells the model not to enumerate or probe other ports;
+- a tool guard refuses `bash` / `pwsh` / terminal commands that name a **port outside the
+  set** or that scan for ports, and explains why to the model;
+- pins are per session, so several sessions can each drive a different set of boards at once.
 
 ## Where it lives
 
 A plug control sits in the composer tool row, next to `+`:
 
-- unpinned: it reads “Serial/network”; pinned: it shows the pinned COM port, with a dot when an adapter is pinned too;
-- clicking it opens a native-looking dialog with the serial-port list, the adapter list,
-  refresh and done. Selecting applies immediately.
+- unpinned: it reads “Serial/network”; pinned: it shows the pinned COM port (or `COM5 +1` for a set), with a dot when an adapter is pinned too;
+- clicking it opens a native-looking dialog with the serial-port list (multi-select; click
+  again to remove), the adapter list, refresh and done. Selecting applies immediately.
 
 The same `+` menu's **commands** group also gets a `/port` command:
 
 ```
 /port              show the current pin
 /port list         list ports and adapters
-/port COM5         pin a serial port
+/port COM5         replace the set with one serial port
+/port COM5 COM6    pin a send port and a receive port
+/port add COM7     add one serial port
+/port rm COM6      remove one serial port
 /port 网口 以太网    pin an adapter (name or IPv4)
-/port COM5 以太网    pin both
-/port off          clear the pin
+/port 网口 off      clear only the adapter
+/port off          clear everything
 ```
 
 ## What the agent sees
@@ -39,19 +42,20 @@ A pinned session's system prompt gains a section like:
 
 ```
 ## 本会话固定的硬件接口（用户锁定）
-- 串口：COM9（USB-SERIAL CH340）
+- 串口：COM5（USB-SERIAL CH340）
+- 串口：COM6（USB-SERIAL CH340）
 - 网口：以太网（Intel(R) Ethernet Connection I219-V，IPv4 192.168.1.20）
 规则：
-1. 所有串口操作只用 COM9；不要枚举、扫描或试连其它 COM 口。
-2. 端口参数直接写 COM9（例如 `-p COM9`），不需要任何端口探测步骤。
-3. 命令里出现其它串口会被 harness 拒绝执行；不要试图绕过这个检查。
+1. 本会话可以用且只能用这 2 个串口：COM5、COM6。不要枚举、扫描或试连其它 COM 口。
+2. 按用户说明的收发分工使用对应的端口；用户没说时，先问清楚哪个口负责什么，不要猜。
+3. 端口参数直接写具体口名（例如 `-p COM5`），不需要任何端口探测步骤。
 ```
 
 A refused call reports, for example:
 
 ```
-本会话已锁定串口 COM9，这次调用里出现了 COM5。请只用 COM9；如果确实需要换口，
-让用户点输入框左侧的「串口/网口」按钮或执行 /port 修改锁定，不要自行换口。
+本会话已锁定串口 COM5、COM6，这次调用里出现了 COM9。请只用 COM5、COM6；如果确实需要换口
+或加口，让用户点输入框左侧的「串口/网口」按钮或执行 /port 修改锁定，不要自行换口。
 ```
 
 ## How enumeration works
