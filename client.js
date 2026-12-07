@@ -176,11 +176,14 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** Active UI language, reported to the Host so its output follows the UI. */
+    let activeLocale = 'zh'
+
     async function api(method, payload) {
       const response = await fetch(`${API}/${method}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(payload ?? {}),
+        body: JSON.stringify({ ...(payload ?? {}), locale: activeLocale }),
       })
       let body = null
       try {
@@ -760,6 +763,27 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.locale.register(NS, DICT), 'port-lock: dictionaries')
         const t = ctx.locale.bind(NS)
         const translate = (key, params) => interpolate(t(key, params), params)
+
+        // Keep the Host's output (command menu, command replies, guard refusals,
+        // prompt section) in the language the UI is actually showing.
+        ctx.effect(() => {
+          const read = () => {
+            try {
+              return ctx.locale.getLocale()?.active ?? 'zh'
+            } catch {
+              return 'zh'
+            }
+          }
+          const sync = () => {
+            const next = read()
+            if (next === activeLocale) return
+            activeLocale = next
+            void api('locale', { locale: next }).catch(() => {})
+          }
+          activeLocale = read()
+          void api('locale', { locale: activeLocale }).catch(() => {})
+          return ctx.locale.subscribe(sync)
+        }, 'port-lock: locale sync')
 
         ctx.effect(() => {
           const tag = document.createElement('style')

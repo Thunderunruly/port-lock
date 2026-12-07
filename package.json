@@ -1,6 +1,6 @@
 {
   "name": "dsh-port-lock",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "type": "module",
   "description": "Pin one serial port (COM) and one network adapter per DeepSeek Harness session, so an agent drives the board you picked instead of probing every other COM port on the machine.",
   "license": "MIT",

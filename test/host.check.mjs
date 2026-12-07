@@ -348,6 +348,19 @@ test('apply() pins one Session: prompt section, guard, /port and the API', async
     const stored = JSON.parse(await readFile(storeFile(), 'utf8'))
     assert.equal(stored.sessions[sessionId], undefined)
     assert.ok(stored.sessions['session-other'], 'other sessions keep their pins')
+
+    // The Client reports its UI language with each request; the command menu,
+    // command output, guard refusals and prompt section switch with it.
+    const english = await callRoute(route.handler, '/api/port-lock/locale', { locale: 'en' })
+    assert.equal(english.body.value.locale, 'en')
+    assert.match(section.text({ agent: { id: 'session-other' } }), /pinned to this session/)
+    const deniedEn = captured.guards[0]({ name: 'bash', agent: { id: 'session-other' }, arguments: { command: 'esptool -p COM9' } })
+    assert.match(deniedEn.reason, /Use only COM7/)
+    assert.equal(captured.commands.length, 2, 'the command menu copy is re-registered')
+    const commandEn = captured.commands[1]
+    assert.match(commandEn.description, /Pin the serial ports/)
+    const addErr = await commandEn.handler({ agent: { id: 'session-other' }, rawInput: 'add COM7' })
+    assert.match(addErr.text, /Serial port not found/)
   } finally {
     if (previousHome === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previousHome

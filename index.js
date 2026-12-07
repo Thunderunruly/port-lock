@@ -36,6 +36,111 @@ const MAX_PORTS = 8
 const PROMPT_SECTION = 'port-lock:session'
 
 /**
+ * Host-side copy in the two baseline languages. The Client reports its active
+ * locale on every request; the command menu, command output, guard refusals and
+ * the model-facing section all read from here.
+ */
+const TEXTS = {
+  zh: {
+    cmdDescription: '锁定/查看本会话使用的串口与网口（可锁定多个串口）',
+    cmdHint: 'COM5 COM6 | add COM7 | rm COM6 | net <网卡|IP> | net off | list | off',
+    serial: '串口',
+    adapter: '网口',
+    none: '未锁定',
+    noPorts: '没有发现串口。',
+    noAdapters: '没有发现网口。',
+    scanFailed: '串口枚举失败：',
+    statusNone: '本会话还没有锁定接口：智能体会自行枚举串口。\n用 /port COM5 COM6 锁定串口（可以多个），用 /port net 以太网 锁定网口，或点输入框左侧的「串口/网口」按钮。',
+    statusHead: '本会话已锁定：',
+    statusHint: '/port list 查看可用接口，/port add COM6 追加串口，/port rm COM6 移除串口，/port off 解除锁定。',
+    missing: '当前未检测到',
+    replaced: '设备已更换',
+    cleared: '已解除本会话的接口锁定。智能体又可以看到全部串口了。',
+    errPortMissing: '没有找到串口',
+    errAdapterMissing: '没有找到网口',
+    errGiveAdd: '请给出要追加的串口，例如 /port add COM7',
+    errGiveRemove: '请给出要移除的串口，例如 /port rm COM6',
+    errGiveAdapter: '请给出网口名称或 IPv4，例如 /port net 以太网',
+    errMaxPorts: '一个会话最多锁定 {max} 个串口',
+    availablePorts: '可用串口：',
+    colon: '：',
+    scanRefusal: '本会话已锁定串口 {names}，不需要枚举或探测串口。请直接使用已锁定的串口作为端口参数（例如 -p {first}），不要再扫描其它串口。',
+    portRefusal: '本会话已锁定串口 {names}，这次调用里出现了 {wrong}。请只用 {names}；如果确实需要换口或加口，让用户点输入框左侧的「串口/网口」按钮或执行 /port 修改锁定，不要自行换口。',
+    promptHead: '## 本会话固定的硬件接口（用户锁定）',
+    promptIntro: '用户已经把本会话固定到下面的接口。这是硬约束，不是建议：这些是当前会话唯一可用的串口与网口。',
+    promptOne: '所有串口操作只用 {names}；不要枚举、扫描或试连其它 COM 口。',
+    promptSet: '本会话可以用且只能用这 {count} 个串口：{names}。不要枚举、扫描或试连其它 COM 口。',
+    promptRoles: '按用户说明的收发分工使用对应的端口；用户没说时，先问清楚哪个口负责什么，不要猜。',
+    promptParam: '端口参数直接写具体口名（例如 `-p {first}`），不需要任何端口探测步骤。',
+    promptRefuseOne: '命令里出现其它串口会被 harness 拒绝执行；不要试图绕过这个检查。',
+    promptRefuseSet: '命令里出现这 {count} 个之外的串口会被 harness 拒绝执行；不要试图绕过这个检查。',
+    promptStuck: '设备没反应时向用户报告，不要自行换口；用户可以点输入框左侧的「串口/网口」按钮或执行 /port 修改锁定。',
+    promptReplaced: '注意：{ports} 现在对应的设备与锁定时不同。执行烧录/写入前先向用户确认，不要直接写。',
+    promptAdapter: '网络流量只走 {name}{ip}；不要绑定或路由到其它网卡。',
+    promptMissingNote: '当前未检测到，可能已拔出',
+    promptReplacedNote: '现在接的设备与锁定时不是同一台',
+    promptAdapterMissingNote: '当前未检测到',
+    parenOpen: '（',
+    parenClose: '）',
+    listSep: '、',
+    detailSep: '；',
+    rulesHead: '规则：',
+  },
+  en: {
+    cmdDescription: 'Pin the serial ports and network adapter this session may use (multiple ports allowed)',
+    cmdHint: 'COM5 COM6 | add COM7 | rm COM6 | net <adapter|IP> | net off | list | off',
+    serial: 'Serial port',
+    adapter: 'Network adapter',
+    none: 'not pinned',
+    noPorts: 'No serial port found.',
+    noAdapters: 'No network adapter found.',
+    scanFailed: 'Serial port scan failed: ',
+    statusNone: 'This session has no pinned interfaces yet, so the agent enumerates serial ports itself.\nUse /port COM5 COM6 to pin ports (several are allowed), /port net <adapter> to pin an adapter, or click the plug button at the left of the composer.',
+    statusHead: 'This session is pinned to:',
+    statusHint: '/port list shows available interfaces, /port add COM6 appends a port, /port rm COM6 removes one, /port off clears the pin.',
+    missing: 'not detected',
+    replaced: 'different device',
+    cleared: 'Cleared this session\'s interface pin. The agent can see every serial port again.',
+    errPortMissing: 'Serial port not found',
+    errAdapterMissing: 'Network adapter not found',
+    errGiveAdd: 'Name the port to add, for example /port add COM7',
+    errGiveRemove: 'Name the port to remove, for example /port rm COM6',
+    errGiveAdapter: 'Name the adapter or its IPv4, for example /port net Ethernet',
+    errMaxPorts: 'One session can pin at most {max} serial ports',
+    availablePorts: 'Available ports:',
+    colon: ': ',
+    scanRefusal: 'Serial ports {names} are pinned to this session; no enumeration or probing is needed. Use a pinned port directly (for example -p {first}) instead of scanning for others.',
+    portRefusal: 'Serial ports {names} are pinned to this session, but this call names {wrong}. Use only {names}; if the port set really must change, ask the user to click the plug button at the left of the composer or run /port, and do not switch ports on your own.',
+    promptHead: '## Hardware interfaces pinned to this session (set by the user)',
+    promptIntro: 'The user pinned this session to the interfaces below. This is a hard constraint, not a suggestion: they are the only serial ports and network adapter this session may use.',
+    promptOne: 'Use only {names} for every serial operation; do not enumerate, scan, or try other COM ports.',
+    promptSet: 'This session may use exactly these {count} serial ports: {names}. Do not enumerate, scan, or try other COM ports.',
+    promptRoles: 'Use each port for the role the user described; if the user has not said which port sends and which receives, ask instead of guessing.',
+    promptParam: 'Pass the concrete port name (for example `-p {first}`); no port discovery step is needed.',
+    promptRefuseOne: 'A command that names another serial port is refused by the harness; do not try to work around it.',
+    promptRefuseSet: 'A command that names a port outside these {count} is refused by the harness; do not try to work around it.',
+    promptStuck: 'If a device does not respond, report that to the user instead of switching ports; the user changes the pin with the plug button at the left of the composer or with /port.',
+    promptReplaced: 'Note: the device now answering on {ports} is not the one pinned. Confirm with the user before flashing or writing.',
+    promptAdapter: 'Send network traffic only through {name}{ip}; do not bind or route through another adapter.',
+    promptMissingNote: 'not detected right now; it may be unplugged',
+    promptReplacedNote: 'the device attached now is not the pinned one',
+    promptAdapterMissingNote: 'not detected right now',
+    parenOpen: ' (',
+    parenClose: ')',
+    listSep: ', ',
+    detailSep: '; ',
+    rulesHead: 'Rules:',
+  },
+}
+
+/** Fill `{name}` placeholders in one localized template. */
+export function fillText(template, params) {
+  return String(template).replace(/\{([a-z0-9_]+)\}/gi, (match, key) =>
+    (params !== undefined && Object.hasOwn(params, key) ? String(params[key]) : match),
+  )
+}
+
+/**
  * Tools whose arguments carry a command this session will actually execute.
  * Prompts passed to subagents are deliberately absent: a child Session inherits
  * the root pin and its own command calls are guarded, while the instruction text
@@ -99,7 +204,8 @@ export function cleanPortLabel(port, label) {
   return cleaned === '' ? label.trim() : cleaned
 }
 
-/** The serial port names a command text mentions, canonicalized and unique. */export function mentionedPorts(text) {
+/** The serial port names a command text mentions, canonicalized and unique. */
+export function mentionedPorts(text) {
   if (typeof text !== 'string' || text === '') return []
   const found = new Set()
   for (const match of text.matchAll(new RegExp(COM_MENTION.source, 'gi'))) {
@@ -419,7 +525,8 @@ function normalizeAdapters(raw) {
   return out
 }
 
-async function enumeratePosix() {  const ports = []
+async function enumeratePosix() {
+  const ports = []
   try {
     const entries = await readdir('/dev')
     for (const entry of entries) {
@@ -478,6 +585,27 @@ export function apply(ctx) {
   let loaded = false
   let loadPromise
   let persistChain = Promise.resolve()
+
+  /**
+   * Text the Host produces (command output, command menu copy, the model-facing
+   * section) follows the UI language the Client reports with each request. The
+   * Client owns the locale preference; the Host only remembers the last one.
+   */
+  let locale = 'zh'
+  /** Re-registers `/port` after a locale switch changes its menu copy. */
+  let refreshCommandText = null
+  const T = () => TEXTS[locale] ?? TEXTS.zh
+  const rememberLocale = (value) => {
+    const id = String(value ?? '').trim().toLowerCase()
+    const next = id.startsWith('en') ? 'en' : id.startsWith('zh') ? 'zh' : null
+    if (next === null || next === locale) return
+    locale = next
+    try {
+      refreshCommandText?.()
+    } catch (error) {
+      logger.warn(`port-lock: could not refresh the /port menu text: ${String(error?.message ?? error)}`)
+    }
+  }
 
   /** Latest enumeration result; `at` is 0 until the first attempt finishes. */
   let hardware = { at: 0, ports: [], adapters: [], error: null }
@@ -673,58 +801,61 @@ export function apply(ctx) {
     const binding = bindingForAgent(agent)
     if (binding === undefined) return ''
     const resolved = resolveBinding(binding)
-    const lines = ['## 本会话固定的硬件接口（用户锁定）']
-    lines.push('用户已经把本会话固定到下面的接口。这是硬约束，不是建议：这些是当前会话唯一可用的串口与网口。')
+    const t = T()
+    const wrap = (text) => (text === '' ? '' : `${t.parenOpen}${text}${t.parenClose}`)
+    const lines = [t.promptHead, t.promptIntro]
     for (const entry of resolved.ports) {
       const detail = []
       if (entry.label !== '') detail.push(entry.label)
-      if (entry.present === false) detail.push('当前未检测到，可能已拔出')
-      if (entry.replaced === true) detail.push('现在接的设备与锁定时不是同一台')
-      lines.push(`- 串口：${entry.port}${detail.length > 0 ? `（${detail.join('；')}）` : ''}`)
+      if (entry.present === false) detail.push(t.promptMissingNote)
+      if (entry.replaced === true) detail.push(t.promptReplacedNote)
+      lines.push(`- ${t.serial}: ${entry.port}${wrap(detail.join(t.detailSep))}`)
     }
     if (resolved.adapter !== null) {
       const detail = [resolved.adapter.description, resolved.adapter.ipv4 !== '' ? `IPv4 ${resolved.adapter.ipv4}` : '']
         .filter((value) => value !== undefined && value !== '')
-      if (resolved.adapterPresent === false) detail.push('当前未检测到')
-      lines.push(`- 网口：${resolved.adapter.name}${detail.length > 0 ? `（${detail.join('，')}）` : ''}`)
+      if (resolved.adapterPresent === false) detail.push(t.promptAdapterMissingNote)
+      lines.push(`- ${t.adapter}: ${resolved.adapter.name}${wrap(detail.join(t.detailSep))}`)
     }
-    lines.push('规则：')
+    lines.push(t.rulesHead)
     let rule = 1
     const portNames = resolved.ports.map((entry) => entry.port)
     if (portNames.length === 1) {
-      const only = portNames[0]
-      lines.push(`${rule++}. 所有串口操作只用 ${only}；不要枚举、扫描或试连其它 COM 口。`)
-      lines.push(`${rule++}. 端口参数直接写 ${only}（例如 \`-p ${only}\`），不需要任何端口探测步骤。`)
-      lines.push(`${rule++}. 命令里出现其它串口会被 harness 拒绝执行；不要试图绕过这个检查。`)
-      lines.push(`${rule++}. 设备没反应时向用户报告，不要自行换口；用户可以点输入框左侧的「串口/网口」按钮或执行 /port 修改锁定。`)
+      lines.push(`${rule++}. ${fillText(t.promptOne, { names: portNames[0] })}`)
+      lines.push(`${rule++}. ${fillText(t.promptParam, { first: portNames[0] })}`)
+      lines.push(`${rule++}. ${t.promptRefuseOne}`)
+      lines.push(`${rule++}. ${t.promptStuck}`)
     } else if (portNames.length > 1) {
-      const joined = portNames.join('、')
-      lines.push(`${rule++}. 本会话可以用且只能用这 ${portNames.length} 个串口：${joined}。不要枚举、扫描或试连其它 COM 口。`)
-      lines.push(`${rule++}. 按用户说明的收发分工使用对应的端口；用户没说时，先问清楚哪个口负责什么，不要猜。`)
-      lines.push(`${rule++}. 端口参数直接写具体口名（例如 \`-p ${portNames[0]}\`），不需要任何端口探测步骤。`)
-      lines.push(`${rule++}. 命令里出现这 ${portNames.length} 个之外的串口会被 harness 拒绝执行；不要试图绕过这个检查。`)
-      lines.push(`${rule++}. 设备没反应时向用户报告，不要自行换口；用户可以点输入框左侧的「串口/网口」按钮或执行 /port 修改锁定。`)
+      const names = portNames.join(t.listSep)
+      lines.push(`${rule++}. ${fillText(t.promptSet, { count: portNames.length, names })}`)
+      lines.push(`${rule++}. ${t.promptRoles}`)
+      lines.push(`${rule++}. ${fillText(t.promptParam, { first: portNames[0] })}`)
+      lines.push(`${rule++}. ${fillText(t.promptRefuseSet, { count: portNames.length })}`)
+      lines.push(`${rule++}. ${t.promptStuck}`)
     }
     const replaced = resolved.ports.filter((entry) => entry.replaced === true).map((entry) => entry.port)
     if (replaced.length > 0) {
-      lines.push(`${rule++}. 注意：${replaced.join('、')} 现在对应的设备与锁定时不同。执行烧录/写入前先向用户确认，不要直接写。`)
+      lines.push(`${rule++}. ${fillText(t.promptReplaced, { ports: replaced.join(t.listSep) })}`)
     }
     if (resolved.adapter !== null) {
-      lines.push(`${rule++}. 网络流量只走 ${resolved.adapter.name}${resolved.adapter.ipv4 !== '' ? `（${resolved.adapter.ipv4}）` : ''}；不要绑定或路由到其它网卡。`)
+      const ip = resolved.adapter.ipv4 !== '' ? ` (${resolved.adapter.ipv4})` : ''
+      lines.push(`${rule++}. ${fillText(t.promptAdapter, { name: resolved.adapter.name, ip })}`)
     }
     return lines.join('\n')
   }
 
   function describePorts() {
-    if (hardware.error !== null) return `串口枚举失败：${hardware.error}`
-    if (hardware.ports.length === 0) return '没有发现串口。'
+    const t = T()
+    if (hardware.error !== null) return `${t.scanFailed}${hardware.error}`
+    if (hardware.ports.length === 0) return t.noPorts
     return hardware.ports
       .map((entry) => `- ${entry.port}${entry.label !== '' ? `  ${entry.label}` : ''}`)
       .join('\n')
   }
 
   function describeAdapters() {
-    if (hardware.adapters.length === 0) return '没有发现网口。'
+    const t = T()
+    if (hardware.adapters.length === 0) return t.noAdapters
     return hardware.adapters
       .map((entry) => {
         const bits = [entry.description, entry.ipv4, entry.status].filter((value) => value !== undefined && value !== '')
@@ -734,28 +865,29 @@ export function apply(ctx) {
   }
 
   function describeBinding(sessionId) {
+    const t = T()
     const binding = database.sessions[sessionId]
-    if (binding === undefined) {
-      return '本会话还没有锁定接口：智能体会自行枚举串口。\n用 /port COM5 COM6 锁定串口（可以多个），用 /port 网口 以太网 锁定网口，或点输入框左侧的「串口/网口」按钮。'
-    }
+    if (binding === undefined) return t.statusNone
     const resolved = resolveBinding(binding)
-    const lines = ['本会话已锁定：']
+    const wrap = (text) => (text === '' ? '' : `${t.parenOpen}${text}${t.parenClose}`)
+    const lines = [t.statusHead]
     if (resolved.ports.length > 0) {
       for (const entry of resolved.ports) {
         const notes = []
-        if (entry.present === false) notes.push('当前未检测到')
-        if (entry.replaced === true) notes.push('设备已更换')
-        lines.push(`- 串口 ${entry.port}${entry.label !== '' ? `（${entry.label}）` : ''}${notes.length > 0 ? ` —— ${notes.join('；')}` : ''}`)
+        if (entry.present === false) notes.push(t.missing)
+        if (entry.replaced === true) notes.push(t.replaced)
+        const suffix = notes.length > 0 ? ` —— ${notes.join(t.detailSep)}` : ''
+        lines.push(`- ${t.serial} ${entry.port}${wrap(entry.label)}${suffix}`)
       }
     } else {
-      lines.push('- 串口：未锁定')
+      lines.push(`- ${t.serial}: ${t.none}`)
     }
     if (resolved.adapter !== null) {
-      lines.push(`- 网口 ${resolved.adapter.name}${resolved.adapter.ipv4 !== '' ? `（${resolved.adapter.ipv4}）` : ''}`)
+      lines.push(`- ${t.adapter} ${resolved.adapter.name}${wrap(resolved.adapter.ipv4)}`)
     } else {
-      lines.push('- 网口：未锁定')
+      lines.push(`- ${t.adapter}: ${t.none}`)
     }
-    lines.push('/port list 查看可用接口，/port add COM6 追加串口，/port rm COM6 移除串口，/port off 解除锁定。')
+    lines.push(t.statusHint)
     return lines.join('\n')
   }
 
@@ -827,6 +959,12 @@ export function apply(ctx) {
 
   async function dispatch(method, payload) {
     const sessionId = textOf(payload?.sessionId)
+    // Every Client request carries the active UI language; the command menu,
+    // command output, guard refusals and prompt section follow it.
+    rememberLocale(payload?.locale)
+    if (method === 'locale') {
+      return { locale, sessionId: sessionId === '' ? null : sessionId }
+    }
     if (sessionId === '') throw new ApiError('bad-request', 'sessionId is required')
     switch (method) {
       case 'snapshot':
@@ -888,6 +1026,7 @@ export function apply(ctx) {
     { method: 'refresh', path: `${API_PREFIX}/refresh` },
     { method: 'set', path: `${API_PREFIX}/set` },
     { method: 'clear', path: `${API_PREFIX}/clear` },
+    { method: 'locale', path: `${API_PREFIX}/locale` },
   ]
 
   const connection = ctx.get('connection')
@@ -978,14 +1117,15 @@ export function apply(ctx) {
       const resolved = resolveBinding(binding)
       const locked = resolved.ports.map((entry) => entry.port).filter((entry) => entry !== '')
       if (locked.length === 0) return undefined
-      const lockedText = locked.join('、')
+      const t = T()
+      const lockedText = locked.join(t.listSep)
       if (looksLikePortScan(text)) {
-        return denial(`本会话已锁定串口 ${lockedText}，不需要枚举或探测串口。请直接使用已锁定的串口作为端口参数（例如 -p ${locked[0]}），不要再扫描其它串口。`)
+        return denial(fillText(t.scanRefusal, { names: lockedText, first: locked[0] }))
       }
       const allowed = new Set(locked.map((entry) => canonicalPort(entry)))
       const wrong = mentionedPorts(text).filter((entry) => !allowed.has(canonicalPort(entry)))
       if (wrong.length === 0) return undefined
-      return denial(`本会话已锁定串口 ${lockedText}，这次调用里出现了 ${wrong.join('、')}。请只用 ${lockedText}；如果确实需要换口或加口，让用户点输入框左侧的「串口/网口」按钮或执行 /port 修改锁定，不要自行换口。`)
+      return denial(fillText(t.portRefusal, { names: lockedText, wrong: wrong.join(t.listSep) }))
     }
 
     function denial(reason) {
@@ -997,110 +1137,129 @@ export function apply(ctx) {
   })
 
   ctx.inject(['commands'], (scope) => {
-    scope.effect(() => scope.commands.register({
-      name: 'port',
-      description: '锁定/查看本会话使用的串口与网口（可锁定多个串口）',
-      input: { hint: 'COM5 COM6 | add COM7 | rm COM6 | 网口 以太网 | list | off' },
-      handler: async ({ agent, rawInput }) => {
-        const sessionId = typeof agent?.id === 'string' ? agent.id : ''
-        if (sessionId === '') return { kind: 'error', text: '当前会话不可用' }
-        await load()
-        const args = String(rawInput ?? '').trim().split(/\s+/).filter((token) => token !== '')
-        if (args.length === 0) return { kind: 'success', text: describeBinding(sessionId) }
-        const head = args[0].toLowerCase()
-        if (['off', 'none', 'clear', 'reset', '解除', '取消', '-'].includes(head)) {
-          await setBinding(sessionId, undefined)
-          return { kind: 'success', text: '已解除本会话的接口锁定。智能体又可以看到全部串口了。' }
+    const portHandler = async ({ agent, rawInput }) => {
+      const t = T()
+      const sessionId = typeof agent?.id === 'string' ? agent.id : ''
+      if (sessionId === '') return { kind: 'error', text: t.statusNone }
+      await load()
+      const args = String(rawInput ?? '').trim().split(/\s+/).filter((token) => token !== '')
+      if (args.length === 0) return { kind: 'success', text: describeBinding(sessionId) }
+      const head = args[0].toLowerCase()
+      const missingText = (missing) => `${t.errPortMissing}${t.colon}${missing.join(t.listSep)}\n${t.availablePorts}\n${describePorts()}`
+      if (['off', 'none', 'clear', 'reset', '解除', '取消', '-'].includes(head)) {
+        await setBinding(sessionId, undefined)
+        return { kind: 'success', text: t.cleared }
+      }
+      if (['list', 'ls', '列表'].includes(head)) {
+        await refreshHardware(true)
+        return { kind: 'success', text: `${t.serial}${t.colon}\n${describePorts()}\n\n${t.adapter}${t.colon}\n${describeAdapters()}` }
+      }
+      await refreshHardware(false)
+      const currentPorts = () => {
+        const binding = database.sessions[sessionId]
+        return Array.isArray(binding?.ports) ? binding.ports.map((entry) => ({ ...entry })) : []
+      }
+      const resolveTokens = (tokens) => {
+        const resolved = []
+        const missing = []
+        for (const token of tokens) {
+          const found = findPort(token)
+          if (found === undefined) missing.push(token)
+          else resolved.push({ port: found.port, label: found.label, deviceId: found.deviceId })
         }
-        if (['list', 'ls', '列表'].includes(head)) {
-          await refreshHardware(true)
-          return { kind: 'success', text: `串口：\n${describePorts()}\n\n网口：\n${describeAdapters()}` }
-        }
-        await refreshHardware(false)
-        const currentPorts = () => {
-          const binding = database.sessions[sessionId]
-          return Array.isArray(binding?.ports) ? binding.ports.map((entry) => ({ ...entry })) : []
-        }
-        const resolveTokens = (tokens) => {
-          const resolved = []
-          const missing = []
-          for (const token of tokens) {
-            const found = findPort(token)
-            if (found === undefined) missing.push(token)
-            else resolved.push({ port: found.port, label: found.label, deviceId: found.deviceId })
+        return { resolved, missing }
+      }
+      try {
+        if (['net', 'nic', '网口', '网络'].includes(head)) {
+          const query = args.slice(1).join(' ')
+          if (query === '') return { kind: 'error', text: t.errGiveAdapter }
+          if (['off', 'none', 'clear', '解除', '取消'].includes(query.toLowerCase())) {
+            await setAdapterFor(sessionId, null)
+            return { kind: 'success', text: describeBinding(sessionId) }
           }
-          return { resolved, missing }
-        }
-        try {
-          if (['net', 'nic', '网口', '网络'].includes(head)) {
-            const query = args.slice(1).join(' ')
-            if (query === '') return { kind: 'error', text: '请给出网口名称或 IPv4，例如 /port 网口 以太网' }
-            if (['off', 'none', 'clear', '解除', '取消'].includes(query.toLowerCase())) {
-              await setAdapterFor(sessionId, null)
-              return { kind: 'success', text: describeBinding(sessionId) }
-            }
+          try {
             await setAdapterFor(sessionId, query)
-            return { kind: 'success', text: describeBinding(sessionId) }
+          } catch {
+            return { kind: 'error', text: `${t.errAdapterMissing}${t.colon}${query}` }
           }
-          if (['add', '添加'].includes(head)) {
-            const tokens = args.slice(1)
-            if (tokens.length === 0) return { kind: 'error', text: '请给出要追加的串口，例如 /port add COM7' }
-            const { resolved, missing } = resolveTokens(tokens)
-            if (missing.length > 0) {
-              return { kind: 'error', text: `没有找到串口：${missing.join('、')}。\n可用串口：\n${describePorts()}` }
-            }
-            const entries = currentPorts()
-            const seen = new Set(entries.map((entry) => canonicalPort(entry.port)))
-            for (const entry of resolved) {
-              const key = canonicalPort(entry.port)
-              if (seen.has(key)) continue
-              if (entries.length >= MAX_PORTS) {
-                return { kind: 'error', text: `一个会话最多锁定 ${MAX_PORTS} 个串口` }
-              }
-              seen.add(key)
-              entries.push(entry)
-            }
-            await setPortsFor(sessionId, entries)
-            return { kind: 'success', text: describeBinding(sessionId) }
-          }
-          if (['rm', 'remove', 'delete', '删除', '移除'].includes(head)) {
-            const tokens = args.slice(1)
-            if (tokens.length === 0) return { kind: 'error', text: '请给出要移除的串口，例如 /port rm COM6' }
-            const { resolved, missing } = resolveTokens(tokens)
-            if (missing.length > 0) {
-              return { kind: 'error', text: `没有找到串口：${missing.join('、')}。\n可用串口：\n${describePorts()}` }
-            }
-            const drop = new Set(resolved.map((entry) => canonicalPort(entry.port)))
-            const entries = currentPorts().filter((entry) => !drop.has(canonicalPort(entry.port)))
-            await setPortsFor(sessionId, entries)
-            return { kind: 'success', text: describeBinding(sessionId) }
-          }
-          // Bare tokens replace the whole port set: `/port COM5 COM6`.
-          const { resolved, missing } = resolveTokens(args)
-          if (resolved.length === 0) {
-            return { kind: 'error', text: `没有找到串口：${missing.join('、')}。\n可用串口：\n${describePorts()}` }
-          }
-          if (missing.length > 0) {
-            return { kind: 'error', text: `没有找到串口：${missing.join('、')}。\n可用串口：\n${describePorts()}` }
-          }
-          const entries = []
-          const seen = new Set()
+          return { kind: 'success', text: describeBinding(sessionId) }
+        }
+        if (['add', '添加'].includes(head)) {
+          const tokens = args.slice(1)
+          if (tokens.length === 0) return { kind: 'error', text: t.errGiveAdd }
+          const { resolved, missing } = resolveTokens(tokens)
+          if (missing.length > 0) return { kind: 'error', text: missingText(missing) }
+          const entries = currentPorts()
+          const seen = new Set(entries.map((entry) => canonicalPort(entry.port)))
           for (const entry of resolved) {
             const key = canonicalPort(entry.port)
             if (seen.has(key)) continue
+            if (entries.length >= MAX_PORTS) {
+              return { kind: 'error', text: fillText(t.errMaxPorts, { max: MAX_PORTS }) }
+            }
             seen.add(key)
             entries.push(entry)
-            if (entries.length > MAX_PORTS) {
-              return { kind: 'error', text: `一个会话最多锁定 ${MAX_PORTS} 个串口` }
-            }
           }
           await setPortsFor(sessionId, entries)
           return { kind: 'success', text: describeBinding(sessionId) }
-        } catch (error) {
-          return { kind: 'error', text: String(error?.message ?? error) }
         }
-      },
-    }), 'port-lock: /port command')
+        if (['rm', 'remove', 'delete', '删除', '移除'].includes(head)) {
+          const tokens = args.slice(1)
+          if (tokens.length === 0) return { kind: 'error', text: t.errGiveRemove }
+          const { resolved, missing } = resolveTokens(tokens)
+          if (missing.length > 0) return { kind: 'error', text: missingText(missing) }
+          const drop = new Set(resolved.map((entry) => canonicalPort(entry.port)))
+          const entries = currentPorts().filter((entry) => !drop.has(canonicalPort(entry.port)))
+          await setPortsFor(sessionId, entries)
+          return { kind: 'success', text: describeBinding(sessionId) }
+        }
+        // Bare tokens replace the whole port set: `/port COM5 COM6`.
+        const { resolved, missing } = resolveTokens(args)
+        if (missing.length > 0 || resolved.length === 0) return { kind: 'error', text: missingText(missing) }
+        const entries = []
+        const seen = new Set()
+        for (const entry of resolved) {
+          const key = canonicalPort(entry.port)
+          if (seen.has(key)) continue
+          seen.add(key)
+          entries.push(entry)
+          if (entries.length > MAX_PORTS) {
+            return { kind: 'error', text: fillText(t.errMaxPorts, { max: MAX_PORTS }) }
+          }
+        }
+        await setPortsFor(sessionId, entries)
+        return { kind: 'success', text: describeBinding(sessionId) }
+      } catch (error) {
+        return { kind: 'error', text: String(error?.message ?? error) }
+      }
+    }
+
+    let commandDisposer = null
+    const registerCommand = () => {
+      const t = T()
+      commandDisposer = scope.effect(() => scope.commands.register({
+        name: 'port',
+        description: t.cmdDescription,
+        input: { hint: t.cmdHint },
+        handler: portHandler,
+      }), 'port-lock: /port command')
+    }
+    registerCommand()
+    // The menu copy is static per registration, so a locale switch re-registers.
+    refreshCommandText = () => {
+      if (commandDisposer !== null) {
+        try { commandDisposer() } catch { }
+        commandDisposer = null
+      }
+      registerCommand()
+    }
+    scope.effect(() => () => {
+      refreshCommandText = null
+      if (commandDisposer !== null) {
+        try { commandDisposer() } catch { }
+        commandDisposer = null
+      }
+    }, 'port-lock: /port command cleanup')
   })
 
   // Warm the cache once so the first prompt and the first dialog are fast, and

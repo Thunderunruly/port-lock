@@ -31,14 +31,17 @@ The same `+` menu's **commands** group also gets a `/port` command:
 /port COM5 COM6    pin a send port and a receive port
 /port add COM7     add one serial port
 /port rm COM6      remove one serial port
-/port 网口 以太网    pin an adapter (name or IPv4)
-/port 网口 off      clear only the adapter
+/port net 以太网    pin an adapter (name or IPv4; the adapter name is whatever the OS calls it)
+/port net off      clear only the adapter
 /port off          clear everything
 ```
 
+Command keywords are English (`net` / `add` / `rm` / `list` / `off`); the Chinese forms (`网口` / `添加` / `删除` / `解除`) still work as aliases, but the documented syntax is English.
+
 ## What the agent sees
 
-A pinned session's system prompt gains a section like:
+A pinned session's system prompt gains a section like this. The section follows the UI
+language; the Chinese UI version is shown here, the English UI gets the English text.
 
 ```
 ## 本会话固定的硬件接口（用户锁定）
