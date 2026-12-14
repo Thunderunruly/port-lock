@@ -809,13 +809,13 @@ export function apply(ctx) {
       if (entry.label !== '') detail.push(entry.label)
       if (entry.present === false) detail.push(t.promptMissingNote)
       if (entry.replaced === true) detail.push(t.promptReplacedNote)
-      lines.push(`- ${t.serial}: ${entry.port}${wrap(detail.join(t.detailSep))}`)
+      lines.push(`- ${t.serial}${t.colon}${entry.port}${wrap(detail.join(t.detailSep))}`)
     }
     if (resolved.adapter !== null) {
       const detail = [resolved.adapter.description, resolved.adapter.ipv4 !== '' ? `IPv4 ${resolved.adapter.ipv4}` : '']
         .filter((value) => value !== undefined && value !== '')
       if (resolved.adapterPresent === false) detail.push(t.promptAdapterMissingNote)
-      lines.push(`- ${t.adapter}: ${resolved.adapter.name}${wrap(detail.join(t.detailSep))}`)
+      lines.push(`- ${t.adapter}${t.colon}${resolved.adapter.name}${wrap(detail.join(t.detailSep))}`)
     }
     lines.push(t.rulesHead)
     let rule = 1
