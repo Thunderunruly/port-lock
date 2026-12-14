@@ -55,6 +55,11 @@ window.__ModuleLoader__.load({
         'row.inUse': '另一会话在用',
         'row.missing': '未检测到',
         'row.replaced': '设备已更换',
+        'row.disabled': '已禁用',
+        'row.driverError': '驱动错误',
+        'row.unavailable': '未注册',
+        'row.unavailableHintItem': '检测到设备，但系统没有注册 COM 口',
+        'section.unavailableHint': '检测到 {count} 个串口设备，但系统没有注册 COM 口（已禁用或驱动异常）。在设备管理器里启用或修复后点「刷新」。',
         'row.confirmInUse': '再点一次确认',
         'state.enumError': '接口枚举失败：{message}',
         'error.portNotFound': '这个串口已经不可用了，刷新后再试。',
@@ -92,6 +97,11 @@ window.__ModuleLoader__.load({
         'row.inUse': 'Used by another session',
         'row.missing': 'Not detected',
         'row.replaced': 'Different device',
+        'row.disabled': 'Disabled',
+        'row.driverError': 'Driver error',
+        'row.unavailable': 'Not registered',
+        'row.unavailableHintItem': 'Device present, but no COM port is registered',
+        'section.unavailableHint': 'Found {count} serial device(s) with no registered COM port (disabled or driver error). Enable or repair them in Device Manager, then refresh.',
         'row.confirmInUse': 'Click again to confirm',
         'state.enumError': 'Interface scan failed: {message}',
         'error.portNotFound': 'That serial port is gone. Refresh and try again.',
@@ -137,6 +147,8 @@ window.__ModuleLoader__.load({
 .pl-row:focus-visible{background:var(--dsw-alias-interactive-bg-hover);outline:none}
 .pl-row.is-selected{background:var(--dsw-alias-bg-layer-2)}
 .pl-row:disabled{opacity:.55;cursor:default}
+.pl-row.is-unavailable{opacity:.72;cursor:default}
+.pl-row.is-unavailable:hover{background:transparent}
 .pl-row-main{display:flex;flex-direction:column;gap:2px;flex:1;min-width:0}
 .pl-row-line{display:flex;align-items:baseline;gap:6px;min-width:0}
 .pl-row-port{color:var(--dsw-alias-label-primary);font-size:13px;font-weight:500;line-height:19px;font-variant-numeric:tabular-nums}
@@ -277,7 +289,12 @@ window.__ModuleLoader__.load({
           error: null,
         }))
         try {
-          const snapshot = await api(refresh === true ? 'refresh' : 'snapshot', { sessionId })
+          // Only the dialog asks for the diagnosis: it lists present devices that
+          // have no registered COM port (disabled or driver error).
+          const snapshot = await api(refresh === true ? 'refresh' : 'snapshot', {
+            sessionId,
+            diagnose: refresh === true,
+          })
           if (ticket !== generation.current) return
           setState({ phase: 'ready', snapshot, error: null })
         } catch (error) {
@@ -438,11 +455,42 @@ window.__ModuleLoader__.load({
         ]))
       }
 
+      // Present devices with no registered COM port: disabled or driver error.
+      // They are not selectable, only an explanation for an empty list.
+      const unavailableDevices = Array.isArray(snapshot?.unavailable) ? snapshot.unavailable : []
+      for (const entry of unavailableDevices) {
+        const problem = String(entry.problem ?? '')
+        const tag = problem === 'CM_PROB_DISABLED'
+          ? t('row.disabled')
+          : (entry.status !== undefined && entry.status !== '' && entry.status !== 'OK'
+            ? t('row.driverError')
+            : t('row.unavailable'))
+        rows.push(h('div', {
+          key: `unavailable-${entry.port}`,
+          className: 'pl-row is-unavailable',
+          'aria-disabled': true,
+        }, [
+          h('span', { className: 'pl-row-main', key: 'm' }, [
+            h('span', { className: 'pl-row-line', key: 'l' }, [
+              h('span', { className: 'pl-row-port', key: 'p' }, entry.port),
+              entry.label === undefined || entry.label === ''
+                ? null
+                : h('span', { className: 'pl-row-label', key: 'n' }, entry.label),
+            ]),
+            h('span', { className: 'pl-row-meta', key: 'd' }, t('row.unavailableHintItem')),
+          ]),
+          h('span', { className: 'pl-row-tags', key: 'g' }, [h(Tag, { kind: 'error', key: 't' }, tag)]),
+        ]))
+      }
+
       return h('div', { className: 'pl-section' }, [
         h(SectionTitle, { key: 'h', title: t('section.serial'), count: ports.length }),
         h('p', { className: 'pl-section-desc', key: 'd' }, t('section.serialDesc', { value: current })),
         ports.length === 0 && enumerateFailed !== true
           ? h('p', { className: 'pl-section-desc', key: 'e' }, t('section.serialEmpty'))
+          : null,
+        unavailableDevices.length > 0
+          ? h('p', { className: 'pl-section-desc', key: 'u' }, t('section.unavailableHint', { count: unavailableDevices.length }))
           : null,
         h('div', { key: 'r', role: 'group', 'aria-label': t('section.serial') }, rows),
       ])

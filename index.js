@@ -28,6 +28,7 @@ const API_PREFIX = '/api/port-lock'
 const STORE_VERSION = 1
 const SNAPSHOT_TTL_MS = 5000
 const PRESENCE_FRESH_MS = 120_000
+const UNAVAILABLE_TTL_MS = 15_000
 const BODY_LIMIT = 64 * 1024
 const STORE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
 const STORE_MAX_SESSIONS = 400
@@ -223,8 +224,8 @@ export function looksLikePortScan(text) {
   return SCAN_MARKERS.some((pattern) => pattern.test(text))
 }
 
-/** Decode the base64 JSON payload the Windows enumerator prints. */
-export function decodeEnumeratorOutput(stdout) {
+/** Decode the base64 JSON envelope an enumerator prints. */
+export function decodeEnumeratorPayload(stdout) {
   const lines = String(stdout ?? '').split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '')
   if (lines.length === 0) throw new Error('the port enumerator printed nothing')
   const last = lines[lines.length - 1]
@@ -234,12 +235,16 @@ export function decodeEnumeratorOutput(stdout) {
   } catch {
     throw new Error('the port enumerator payload is not base64')
   }
-  let parsed
   try {
-    parsed = JSON.parse(text)
+    return JSON.parse(text)
   } catch {
     throw new Error('the port enumerator payload is not JSON')
   }
+}
+
+/** Decode the live-port enumerator payload. */
+export function decodeEnumeratorOutput(stdout) {
+  const parsed = decodeEnumeratorPayload(stdout)
   return { ports: asArray(parsed?.ports), adapters: asArray(parsed?.adapters) }
 }
 
@@ -455,6 +460,33 @@ $json = $payload | ConvertTo-Json -Depth 4 -Compress
 [Console]::Out.WriteLine([Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($json)))
 `
 
+/**
+ * Present serial devices that have no registered COM port (disabled, or the
+ * driver failed to start). Run only when the client asks for a diagnosis: the
+ * PnP query costs a couple of seconds, and the live list is what matters.
+ */
+export const POWERSHELL_DEVICES = `
+$ErrorActionPreference = 'SilentlyContinue'
+$ProgressPreference = 'SilentlyContinue'
+$devices = New-Object System.Collections.ArrayList
+foreach ($device in @(Get-PnpDevice -Class Ports -PresentOnly -ErrorAction SilentlyContinue)) {
+  $friendly = [string]$device.FriendlyName
+  $match = [regex]::Match($friendly, '[(](COM[0-9]+)[)]')
+  if (-not $match.Success) { continue }
+  $label = $friendly -replace '\\s*\\(COM[0-9]+\\)\\s*$', ''
+  [void]$devices.Add([pscustomobject]@{
+    port = $match.Groups[1].Value
+    label = $label
+    deviceId = [string]$device.InstanceId
+    status = [string]$device.Status
+    problem = [string]$device.Problem
+  })
+}
+$payload = [pscustomobject]@{ devices = @($devices) }
+$json = $payload | ConvertTo-Json -Depth 3 -Compress
+[Console]::Out.WriteLine([Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($json)))
+`
+
 function runPowerShell(script, signal) {
   return new Promise((resolvePromise, rejectPromise) => {
     const encoded = Buffer.from(script, 'utf16le').toString('base64')
@@ -497,6 +529,31 @@ function normalizePorts(raw) {
       label: cleanPortLabel(port, entry?.label),
       deviceId: textOf(entry?.deviceId),
       status: textOf(entry?.status),
+    })
+  }
+  out.sort((a, b) => a.port.localeCompare(b.port, 'en', { numeric: true }))
+  return out
+}
+
+/**
+ * Normalize present-but-unregistered serial devices (disabled or driver error).
+ * These are never selectable; they only explain an empty port list.
+ * @param raw - decoded `devices` array from {@link POWERSHELL_DEVICES}.
+ * @returns normalized `{ port, label, deviceId, status, problem }` entries.
+ */
+export function normalizeUnavailable(raw) {
+  const out = []
+  const seen = new Set()
+  for (const entry of asArray(raw)) {
+    const port = canonicalPort(entry?.port)
+    if (port === '' || seen.has(port)) continue
+    seen.add(port)
+    out.push({
+      port,
+      label: cleanPortLabel(port, entry?.label),
+      deviceId: textOf(entry?.deviceId),
+      status: textOf(entry?.status),
+      problem: textOf(entry?.problem),
     })
   }
   out.sort((a, b) => a.port.localeCompare(b.port, 'en', { numeric: true }))
@@ -690,6 +747,37 @@ export function apply(ctx) {
     return hardware.at !== 0 && Date.now() - hardware.at <= PRESENCE_FRESH_MS
   }
 
+  /**
+   * Present serial devices with no registered COM port (disabled, or the driver
+   * failed to start). Only the dialog asks for this: the PnP query costs a
+   * couple of seconds and the live list is what the agent may use.
+   */
+  let unavailable = { at: 0, list: [] }
+  let unavailablePromise
+
+  async function refreshUnavailable() {
+    if (process.platform !== 'win32') return []
+    if (unavailable.at !== 0 && Date.now() - unavailable.at < UNAVAILABLE_TTL_MS) return unavailable.list
+    if (unavailablePromise !== undefined) return unavailablePromise
+    unavailablePromise = (async () => {
+      try {
+        const parsed = decodeEnumeratorPayload(await runPowerShell(POWERSHELL_DEVICES))
+        const live = new Set(hardware.ports.map((entry) => canonicalPort(entry.port)))
+        unavailable = {
+          at: Date.now(),
+          list: normalizeUnavailable(parsed?.devices).filter((entry) => !live.has(canonicalPort(entry.port))),
+        }
+      } catch (error) {
+        logger.warn(`port-lock: device diagnosis failed: ${String(error?.message ?? error)}`)
+        unavailable = { at: Date.now(), list: [] }
+      }
+      return unavailable.list
+    })().finally(() => {
+      unavailablePromise = undefined
+    })
+    return unavailablePromise
+  }
+
   /* ---------------------------------------------------------------- */
   /* resolution                                                        */
   /* ---------------------------------------------------------------- */
@@ -776,9 +864,10 @@ export function apply(ctx) {
     return [...counts.values()]
   }
 
-  async function buildSnapshot(sessionId, force) {
+  async function buildSnapshot(sessionId, force, diagnose = false) {
     await load()
     const enumerated = await refreshHardware(force)
+    const unavailableDevices = diagnose ? await refreshUnavailable() : []
     const binding = database.sessions[sessionId] ?? null
     return {
       sessionId,
@@ -787,6 +876,7 @@ export function apply(ctx) {
       resolved: binding === null ? null : resolveBinding(binding),
       ports: enumerated.ports,
       adapters: enumerated.adapters,
+      unavailable: unavailableDevices,
       error: enumerated.error,
       conflicts: conflictsFor(sessionId),
       at: enumerated.at,
@@ -968,9 +1058,9 @@ export function apply(ctx) {
     if (sessionId === '') throw new ApiError('bad-request', 'sessionId is required')
     switch (method) {
       case 'snapshot':
-        return buildSnapshot(sessionId, false)
+        return buildSnapshot(sessionId, false, payload?.diagnose === true)
       case 'refresh':
-        return buildSnapshot(sessionId, true)
+        return buildSnapshot(sessionId, true, payload?.diagnose === true)
       case 'set': {
         await load()
         if (Object.hasOwn(payload, 'ports') || Object.hasOwn(payload, 'port')) {

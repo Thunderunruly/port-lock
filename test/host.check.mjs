@@ -24,6 +24,7 @@ import {
   mentionedPorts,
   normalizeBinding,
   normalizeStore,
+  normalizeUnavailable,
   POWERSHELL_ENUMERATE,
   shortDeviceId,
   storeFile,
@@ -190,6 +191,20 @@ test('stripBom keeps a hand-edited store readable', () => {
   assert.equal(stripBom('\uFEFF{"version":1}'), '{"version":1}')
   assert.equal(stripBom('{"version":1}'), '{"version":1}')
   assert.deepEqual(normalizeStore(JSON.parse(stripBom('\uFEFF{"sessions":{}}'))).sessions, {})
+})
+
+test('normalizeUnavailable keeps the port identity and its status', () => {
+  const list = normalizeUnavailable([
+    { port: 'com09', label: 'USB-SERIAL CH340 (COM9)', status: 'Error', problem: 'CM_PROB_DISABLED' },
+    { port: 'COM9', label: 'duplicate' },
+    { port: '' },
+    { port: 'COM12', label: 'USB 串行设备 (COM12)', status: 'OK', problem: 'CM_PROB_NONE' },
+  ])
+  assert.deepEqual(list.map((entry) => entry.port), ['COM9', 'COM12'])
+  assert.equal(list[0].label, 'USB-SERIAL CH340')
+  assert.equal(list[0].problem, 'CM_PROB_DISABLED')
+  assert.equal(list[0].status, 'Error')
+  assert.equal(list[1].label, 'USB 串行设备')
 })
 
 /* ------------------------------------------------------------------ */

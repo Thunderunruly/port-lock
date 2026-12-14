@@ -71,6 +71,9 @@ identical adapters apart (they show different instance-id tails).
 - A pin records both the **port name** and the **device instance id**; if a device's COM
   number changes after moving USB ports, the plugin resolves its current port by instance id.
 - If another device now answers on the pinned port, the dialog and prompt say so.
+- A device that is disabled, or whose driver failed to start, registers no COM port at all;
+  the dialog then lists such present-but-unregistered devices greyed out, tagged **Disabled**
+  or **Driver error**, and points at Device Manager instead of only saying "no serial port found".
 
 Network adapters come from `Get-NetAdapter` + `Get-NetIPAddress`. The adapter pin is a
 declared constraint in the prompt — the tool guard only refuses other serial ports.
