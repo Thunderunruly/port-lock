@@ -112,7 +112,7 @@ dsh plugin --profile <profile> add file:/absolute/path/to/dsh-port-lock
 
 装好后刷新一次 DSH 窗口。
 
-兼容性：支持 DSH `0.2.2-rc.5` 到 `0.3.x`（已在 `0.3.0-rc.1` 上验证）。
+兼容性：支持 DSH `0.2.2-rc.5` 到 `0.4.x`（已在 `0.4.0-rc.1` 上验证）。
 
 ## 限制
 

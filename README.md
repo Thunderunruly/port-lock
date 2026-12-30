@@ -108,7 +108,7 @@ dsh plugin --profile <profile> add file:/absolute/path/to/dsh-port-lock
 
 Reload the DSH window once afterwards.
 
-Compatibility: DSH `0.2.2-rc.5` through `0.3.x` (verified against `0.3.0-rc.1`).
+Compatibility: DSH `0.2.2-rc.5` through `0.4.x` (verified against `0.4.0-rc.1`).
 
 ## Limitations
 
